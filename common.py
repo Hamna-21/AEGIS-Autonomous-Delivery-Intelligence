@@ -6,9 +6,9 @@ DATA_DIR = ROOT / "data"
 INSTANCE_PATH = DATA_DIR / "instance.json"
 
 MEMBERS = [
+    ("Hamna Mushtaq", "486820"),
     ("Khansa Farooq", "471827"),
     ("Sara Amin", "462417"),
-    ("Hamna Mushtaq", "486820"),
     ("Faiza Malik", "475313"),
 ]
 

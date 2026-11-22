@@ -43,7 +43,13 @@ def is_legal_move(grid, source, target, allowed_edges=None):
 
 
 def directed_edges_from_instance(grid, instance_id, start=None, stops=()):
-    """Create deterministic directed edges and add simple reachability corridors."""
+    """Create seed-stable streets and forward corridors through all stops.
+
+    The generator specifies a one-way twist but not its map construction. This
+    deterministic rule uses the instance ID for ordinary street direction and
+    adds shortest-path forward corridors from the start through stops in their
+    supplied order so the delivery task remains reachable.
+    """
     edges = set()
     seed = str(instance_id).encode()
     for row in range(grid.shape[0]):
@@ -56,9 +62,11 @@ def directed_edges_from_instance(grid, instance_id, start=None, stops=()):
                 if digest[0] % 3 != 0:
                     edges.add((source, target))
     if start is not None:
-        for stop in stops:
-            frontier = [tuple(start)]
-            parent = {tuple(start): None}
+        route_targets = [tuple(cell) for cell in stops]
+        current_target = tuple(start)
+        for stop in route_targets:
+            frontier = [current_target]
+            parent = {current_target: None}
             while frontier:
                 current = frontier.pop(0)
                 if current == tuple(stop):
@@ -72,6 +80,7 @@ def directed_edges_from_instance(grid, instance_id, start=None, stops=()):
                 while parent[current] is not None:
                     edges.add((parent[current], current))
                     current = parent[current]
+                current_target = tuple(stop)
     return edges
 
 

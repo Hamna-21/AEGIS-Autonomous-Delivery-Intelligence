@@ -1,5 +1,6 @@
 {
   "seed": 110228657731057,
+  "stamp": "Khansa Farooq (471827) | Sara Amin (462417) | Hamna Mushtaq (486820) | Faiza Malik (475313)",
   "instance_id": "64409bfc",
   "instance": {
     "instance_id": "64409bfc",
@@ -40,10 +41,12 @@
   "scenarios_per_configuration": 30,
   "search_configurations": [
     "baseline",
-    "flood",
+    "fog",
     "one_way",
-    "flood_one_way"
+    "fog_one_way",
+    "all_twists"
   ],
+  "search_depth_limit": 8,
   "rival_configurations": [
     "deterministic",
     "stochastic_slip"
@@ -66,5 +69,5 @@
       "475313"
     ]
   ],
-  "generated_at": "2026-11-22T09:44:07Z"
+  "generated_at": "2026-11-22T15:46:58Z"
 }

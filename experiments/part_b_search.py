@@ -1,21 +1,260 @@
-"""Run a small Part B comparison without external search libraries."""
+"""Run reproducible Part B experiments on the official generated instance."""
+from __future__ import annotations
+
+import csv
+import gc
+import statistics
+import tracemalloc
+from pathlib import Path
+from time import perf_counter
+
 import numpy as np
 
+from config import GRID, GROUP_STAMP, INSTANCE, INSTANCE_ID
+from part_a.environment import run_fog_mission, make_edges
 from part_b.search import (DeliveryProblem, a_star, bfs,
-                           greedy_best_first_search, uniform_cost_search)
+                           depth_limited_search, greedy_best_first_search,
+                           iterative_deepening_search, uniform_cost_search)
+from world.grid import TERRAIN_NAMES
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "part_b" / "results"
+MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
+TERRAIN_COST = INSTANCE["terrain_cost"]
+START = tuple(INSTANCE["start"])
+STOPS = tuple(map(tuple, INSTANCE["delivery_stops"]))
+EDGES = make_edges(GRID, INSTANCE_ID, START, STOPS)
+
+
+def csv_write(path, rows):
+    rows = list(rows)
+    if not rows:
+        return
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def measured_search(solver, problem):
+    gc.collect()
+    tracemalloc.start()
+    began = perf_counter()
+    result = solver(problem)
+    wall_seconds = perf_counter() - began
+    _, peak_bytes = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    return result, wall_seconds, peak_bytes
+
+
+def row_identity(row):
+    row["instance_id"] = INSTANCE_ID
+    row["group_stamp"] = GROUP_STAMP
+    return row
+
+
+def standard_problem(stops=STOPS, **kwargs):
+    return DeliveryProblem(GRID, START, stops, TERRAIN_COST,
+                           allowed_edges=EDGES, **kwargs)
+
+
+def run_searches():
+    baseline = standard_problem((STOPS[0],))
+    optimum = a_star(baseline)
+    depth_limit = max(len(optimum.path) + 8, 24) if optimum.found else GRID.size
+    algorithms = [
+        ("BFS", lambda p: bfs(p)),
+        ("UCS", lambda p: uniform_cost_search(p)),
+        ("DLS", lambda p: depth_limited_search(p, depth_limit)),
+        ("IDS", lambda p: iterative_deepening_search(p, depth_limit)),
+        ("Greedy Best-First", lambda p: greedy_best_first_search(p)),
+        ("A*", lambda p: a_star(p)),
+    ]
+    rows = []
+    results = {}
+    for name, solver in algorithms:
+        result, wall, peak = measured_search(solver, standard_problem((STOPS[0],)))
+        results[name] = result
+        rows.append(row_identity({
+            "algorithm": name, "found": result.found,
+            "solution_cost": result.cost if result.found else "",
+            "path_length": len(result.path), "nodes_expanded": result.nodes_expanded,
+            "runtime_seconds": result.runtime_seconds, "wall_seconds": wall,
+            "peak_memory_bytes": peak, "depth_limit": depth_limit if name in {"DLS", "IDS"} else "",
+            "target": STOPS[0],
+            "movement_rules": "actual generated grid and Part A one-way edges; single generated stop benchmark",
+        }))
+        print(f"{name}: found={result.found} cost={result.cost} nodes={result.nodes_expanded} peak_bytes={peak}")
+    csv_write(OUT / "search_algorithms.csv", rows)
+    return results, rows
+
+
+def consistency_audit(problem):
+    pending = [problem.initial_state()]
+    seen = {problem.state_key(pending[0])}
+    violations = []
+    edges_checked = 0
+    while pending:
+        state = pending.pop()
+        for successor, step_cost in problem.successors(state):
+            edges_checked += 1
+            left = problem.heuristic(state)
+            right = step_cost + problem.heuristic(successor)
+            if left > right + 1e-9:
+                violations.append((state, successor, left, right))
+            key = problem.state_key(successor)
+            if key not in seen:
+                seen.add(key)
+                pending.append(successor)
+    return {"states_checked": len(seen), "edges_checked": edges_checked,
+            "violations": len(violations)}
+
+
+def run_heuristics():
+    rows = []
+    results = {}
+    for variant in ("custom", "scaled_manhattan", "farthest"):
+        problem = standard_problem(heuristic_variant=variant)
+        result, wall, peak = measured_search(a_star, problem)
+        results[variant] = result
+        rows.append(row_identity({
+            "heuristic": variant, "found": result.found,
+            "solution_cost": result.cost if result.found else "",
+            "nodes_expanded": result.nodes_expanded,
+            "runtime_seconds": result.runtime_seconds, "wall_seconds": wall,
+            "peak_memory_bytes": peak,
+        }))
+    csv_write(OUT / "heuristic_comparison.csv", rows)
+    return results, rows
+
+
+def run_inadmissible_case():
+    records = []
+    found = None
+    optimal_problem = standard_problem()
+    optimal = uniform_cost_search(optimal_problem)
+    custom_astar = a_star(standard_problem())
+    if not optimal.found:
+        raise RuntimeError("The generated delivery route is unreachable under the Part A street rules.")
+    for weight in (1.5, 2.0, 3.0, 5.0, 8.0):
+        for shift in range(len(STOPS)):
+            shifted = STOPS[shift:] + STOPS[:shift]
+            problem = standard_problem(shifted, heuristic_weight=weight)
+            weighted = a_star(problem, inadmissible=True)
+            row = row_identity({
+                "weight": weight, "stop_order": shift,
+                "optimal_ucs_cost": optimal.cost,
+                "weighted_a_star_cost": weighted.cost if weighted.found else "",
+                "cost_gap": weighted.cost - optimal.cost if weighted.found else "",
+                "weighted_nodes": weighted.nodes_expanded,
+                "custom_astar_nodes": custom_astar.nodes_expanded,
+                "weighted_runtime_seconds": weighted.runtime_seconds,
+                "custom_astar_runtime_seconds": custom_astar.runtime_seconds,
+                "found_worse_route": bool(weighted.found and weighted.cost > optimal.cost + 1e-9),
+            })
+            records.append(row)
+            if row["found_worse_route"] and found is None:
+                found = row
+    if found is None:
+        raise RuntimeError("Weighted A* did not produce a worse route in the tested real-instance variants.")
+    csv_write(OUT / "inadmissible_heuristic.csv", records)
+    return found, records
+
+
+def run_memory_comparison():
+    target_problem = standard_problem((STOPS[0],))
+    a_result, a_wall, a_peak = measured_search(a_star, target_problem)
+    bound = max(len(a_result.path) + 5, 25) if a_result.found else 100
+    ids_result, ids_wall, ids_peak = measured_search(
+        lambda p: iterative_deepening_search(p, bound), standard_problem((STOPS[0],)))
+    rows = []
+    for name, result, wall, peak in (("A*", a_result, a_wall, a_peak),
+                                     ("IDS", ids_result, ids_wall, ids_peak)):
+        rows.append(row_identity({
+            "algorithm": name, "found": result.found,
+            "solution_cost": result.cost if result.found else "",
+            "nodes_expanded": result.nodes_expanded, "runtime_seconds": wall,
+            "peak_memory_bytes": peak, "memory_limit_bytes": MEMORY_LIMIT_BYTES,
+            "within_memory_limit": peak <= MEMORY_LIMIT_BYTES,
+            "scope": "actual 38x38 grid, one generated stop, shared one-way edges",
+        }))
+    csv_write(OUT / "ids_vs_astar_memory.csv", rows)
+    return rows
+
+
+def render_route(grid, path, stops, start, rival, stamp, instance_id):
+    size = 12
+    colors = {-1: "#1f2937", 0: "#d9eee6", 1: "#aed6bf", 2: "#c8a879", 3: "#7eb4b8"}
+    pieces = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{grid.shape[1]*size}" height="{grid.shape[0]*size+64}">',
+              '<rect width="100%" height="100%" fill="#f6faf8"/>']
+    for r in range(grid.shape[0]):
+        for c in range(grid.shape[1]):
+            pieces.append(f'<rect x="{c*size}" y="{r*size}" width="{size}" height="{size}" fill="{colors[int(grid[r,c])]}" stroke="#ffffff" stroke-width=".5"/>')
+    if path:
+        points = " ".join(f"{c*size+size/2},{r*size+size/2}" for r,c in path)
+        pieces.append(f'<polyline points="{points}" fill="none" stroke="#00a47b" stroke-width="3"/>')
+    for cell, color, label in [(start, "#1570b8", "S"), (rival, "#d25343", "R")]:
+        r,c=cell; pieces.append(f'<circle cx="{c*size+size/2}" cy="{r*size+size/2}" r="5" fill="{color}"/><text x="{c*size+size/2}" y="{r*size+size/2+3}" text-anchor="middle" fill="white" font-size="7">{label}</text>')
+    for i,(r,c) in enumerate(stops,1):
+        pieces.append(f'<circle cx="{c*size+size/2}" cy="{r*size+size/2}" r="4" fill="#d59d2a"/><text x="{c*size+size/2}" y="{r*size+size/2+2}" text-anchor="middle" fill="white" font-size="6">{i}</text>')
+    pieces.append(f'<text x="5" y="{grid.shape[0]*size+20}" font-size="11" fill="#243a33">Route from actual CMS grid. S start, R rival, numbered circles delivery order.</text><text x="5" y="{grid.shape[0]*size+40}" font-size="8" fill="#52665f">{stamp} | instance_id: {instance_id}</text></svg>')
+    (OUT / "planned_route.svg").write_text("".join(pieces), encoding="utf-8")
+
+
+def render_heuristic_graph(rows):
+    metrics = [("nodes_expanded", "Nodes expanded"),
+               ("wall_seconds", "Runtime seconds"),
+               ("peak_memory_bytes", "Peak memory bytes"),
+               ("solution_cost", "Solution cost")]
+    width, height = 1000, 650
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="100%" height="100%" fill="#f6faf8"/><text x="500" y="34" text-anchor="middle" font-size="23" fill="#17362d">A* heuristic and baseline comparison</text>']
+    names = [r["heuristic"] for r in rows]
+    colors = ["#16856a", "#3a83b8", "#d89a38"]
+    for index,(key,label) in enumerate(metrics):
+        col=index%2; row=index//2; x0=55+col*490; y0=75+row*260
+        values=[float(r[key]) for r in rows]
+        maximum=max(values) or 1
+        parts.append(f'<text x="{x0}" y="{y0}" font-size="16" fill="#23332f">{label}</text>')
+        for j,value in enumerate(values):
+            x=x0+28+j*145; bar_h=155*value/maximum; y=y0+205-bar_h
+            parts.append(f'<rect x="{x}" y="{y:.1f}" width="76" height="{bar_h:.1f}" rx="5" fill="{colors[j]}"/><text x="{x+38}" y="{y-5:.1f}" text-anchor="middle" font-size="11" fill="#23332f">{value:.4g}</text><text x="{x+38}" y="{y0+225}" text-anchor="middle" font-size="10" fill="#52665f">{names[j]}</text>')
+    parts.append(f'<text x="10" y="635" font-size="9" fill="#52665f">{GROUP_STAMP} | instance_id: {INSTANCE_ID}</text></svg>')
+    (OUT / "heuristic_comparison.svg").write_text("".join(parts), encoding="utf-8")
 
 
 def main():
-    grid = np.zeros((10, 10), dtype=int)
-    problem = DeliveryProblem(grid, (0, 0), [(2, 7), (8, 9), (9, 1)],
-                              {"road": 1, "grass": 3, "mud": 7, "ford": 8})
-    results = [bfs(problem), uniform_cost_search(problem),
-               greedy_best_first_search(problem), a_star(problem),
-               a_star(problem, inadmissible=True)]
-    print("algorithm\tfound\tcost\texpanded\truntime_s\tmemory")
-    for r in results:
-        print(f"{r.algorithm}\t{r.found}\t{r.cost:.1f}\t{r.nodes_expanded}\t"
-              f"{r.runtime_seconds:.6f}\t{r.max_memory_states}")
+    OUT.mkdir(parents=True, exist_ok=True)
+    print(GROUP_STAMP)
+    print(f"instance_id: {INSTANCE_ID}")
+    print("Running six from-scratch search algorithms on the generated grid and Part A one-way edges.")
+    results, search_rows = run_searches()
+    heuristics, heuristic_rows = run_heuristics()
+    consistency = consistency_audit(standard_problem())
+    consistency.update({"instance_id": INSTANCE_ID, "group_stamp": GROUP_STAMP})
+    (OUT / "heuristic_consistency.json").write_text(__import__("json").dumps(consistency, indent=2), encoding="utf-8")
+    print(f"Heuristic consistency: {consistency['violations']} violations across {consistency['edges_checked']} transitions")
+    worse, _ = run_inadmissible_case()
+    print(f"Weighted A* worse-route gap: {worse['cost_gap']} (weight={worse['weight']}, stop order={worse['stop_order']})")
+    memory_rows = run_memory_comparison()
+    print("IDS vs A* measured peak bytes:", [(r["algorithm"], r["peak_memory_bytes"], r["within_memory_limit"]) for r in memory_rows])
+    fog = run_fog_mission(GRID, START, STOPS, TERRAIN_COST, radius=4,
+                          allowed_edges=EDGES, slip_probability=INSTANCE["slip_probability"],
+                          seed=int(INSTANCE_ID[:8], 16))
+    fog_evidence = {key: value for key, value in fog.items() if key != "known_cells"}
+    fog_evidence["route"] = [list(map(int, cell)) for cell in fog["route"]]
+    fog_evidence["delivered"] = [list(map(int, cell)) for cell in sorted(fog["delivered"])]
+    fog_evidence["known_cells_count"] = len(fog["known_cells"])
+    row_identity(fog_evidence)
+    (OUT / "fog_replanning.json").write_text(__import__("json").dumps(fog_evidence, indent=2), encoding="utf-8")
+    print(f"Fog online mission found={fog['found']} steps={fog['steps']} replans={fog['replans']} cost={fog['cost']}")
+    route_result = a_star(standard_problem())
+    if route_result.found:
+        render_route(GRID, route_result.path, STOPS, START,
+                     min((tuple(map(int, cell)) for cell in np.argwhere(GRID >= 0)),
+                         key=lambda cell: (-abs(cell[0]-START[0])-abs(cell[1]-START[1]),cell[0],cell[1])),
+                     GROUP_STAMP, INSTANCE_ID)
+    render_heuristic_graph(heuristic_rows)
+    print(f"Part B evidence saved to {OUT}")
 
 
 if __name__ == "__main__":

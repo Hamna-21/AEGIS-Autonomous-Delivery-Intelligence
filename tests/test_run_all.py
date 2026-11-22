@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from experiments.run_all import ci95, team_fields
+from experiments.run_all import ci95, game_for_seed, generated_request_cases, team_fields
+from config import GRID, INSTANCE
 
 
 class ResearchPipelineTests(unittest.TestCase):
@@ -24,6 +25,21 @@ class ResearchPipelineTests(unittest.TestCase):
                 rows = list(csv.DictReader(stream))
             self.assertEqual(rows[0]["seed"], "1")
             self.assertTrue(rows[0]["team_members"])
+
+    def test_dispatcher_cases_use_live_instance_and_all_tools(self):
+        cases = generated_request_cases()
+        self.assertEqual(len(cases), 20)
+        self.assertEqual({row["expected_tool"] for row in cases},
+                         {"plan_route", "simulate", "observe_fog"})
+        start = tuple(INSTANCE["start"])
+        self.assertIn(f"({start[0]},{start[1]})", cases[0]["request"])
+
+    def test_research_rival_uses_a_local_window_of_the_generated_grid(self):
+        game = game_for_seed(12)
+        self.assertLess(len(game.passable), GRID.size)
+        self.assertEqual(game.start_state.agent, tuple(INSTANCE["start"]))
+        self.assertEqual(game.rival_type, INSTANCE["adversary"])
+        self.assertIn(game.targets[0], game.passable)
 
 
 if __name__ == "__main__":

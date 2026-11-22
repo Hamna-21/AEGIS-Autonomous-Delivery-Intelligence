@@ -1,8 +1,18 @@
 """AEGIS Streamlit application shell."""
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UI_DIR = str(Path(__file__).resolve().parent)
+sys.path[:] = [entry for entry in sys.path if Path(entry or ".").resolve() != Path(UI_DIR)]
+sys.path.insert(0, str(ROOT))
+
 import streamlit as st
 import numpy as np
 
-from common import MEMBERS
+from common import stamp
+from config import CMS_IDS
+from oel_instance import make_instance
 from ui.backend import (INSTANCE, make_edges, make_problem, load_ui_grid, plan,
                         read_csv, run_search)
 from ui.components import inject_styles
@@ -11,15 +21,17 @@ from ui.pages import render
 
 
 def build_context():
-    grid, _source = load_ui_grid()
-    start = tuple(INSTANCE["start"])
-    if start[0] >= grid.shape[0] or start[1] >= grid.shape[1] or grid[start] < 0:
-        start = tuple(np.argwhere(grid >= 0)[0])
-    stops = [tuple(stop) for stop in INSTANCE["delivery_stops"] if stop[0] < grid.shape[0] and stop[1] < grid.shape[1]]
-    stops = stops or [(grid.shape[0] - 1, grid.shape[1] - 1)]
-    rival = (0, min(grid.shape[1] - 1, grid.shape[0] - 1))
-    if grid[rival] < 0:
-        rival = (0, 0)
+    instance, grid = make_instance(CMS_IDS)
+    start = tuple(instance["start"])
+    stops = [tuple(stop) for stop in instance["delivery_stops"]]
+    free_cells = [tuple(cell) for cell in np.argwhere(grid >= 0)]
+    farthest = max(abs(cell[0] - start[0]) + abs(cell[1] - start[1])
+                   for cell in free_cells)
+    rival = min(cell for cell in free_cells
+                if abs(cell[0] - start[0]) + abs(cell[1] - start[1]) == farthest)
+    from ui import backend
+    backend.INSTANCE = instance
+    backend.INSTANCE_ID = instance["instance_id"]
     return AppContext(grid, start, rival, stops)
 
 
@@ -27,14 +39,11 @@ def main():
     st.set_page_config(page_title="AEGIS", page_icon="◈", layout="wide")
     inject_styles()
     ctx = build_context()
-    st.session_state.setdefault("flooded", set())
     st.sidebar.markdown('<div class="brand-mark">◈ AEGIS</div><div class="brand-sub">AUTONOMOUS DELIVERY<br>INTELLIGENCE</div>', unsafe_allow_html=True)
     st.sidebar.markdown('<span class="pill">ONLINE</span><span class="pill">LOCAL WORLD MODEL</span>', unsafe_allow_html=True)
-    page = st.sidebar.radio("Pages", PAGES, format_func=lambda name: f"{name}")
-    st.sidebar.caption("Team")
-    for name, cms in MEMBERS:
-        st.sidebar.write(f"{name} | {cms}")
+    page = st.sidebar.radio("Sections", PAGES)
     render(page, ctx)
+    st.caption(stamp() + f" | instance_id: {INSTANCE['instance_id']}")
 
 
 if __name__ == "__main__":

@@ -20,7 +20,8 @@ from config import CMS_IDS, GROUP_STAMP, GRID, INSTANCE, INSTANCE_ID, MEMBERS
 from part_b.search import (DeliveryProblem, a_star, bfs, depth_limited_search,
                            greedy_best_first_search, iterative_deepening_search,
                            uniform_cost_search)
-from part_c.game import ReducedDeliveryGame, confidence_interval, minimax, alpha_beta
+from part_c.game import (ReducedDeliveryGame, confidence_interval, minimax, alpha_beta,
+                         rival_minimax, rival_alpha_beta)
 from part_d import AEGISCommandInterface, ValidationError
 from part_d.interface import ALGORITHMS
 
@@ -29,27 +30,60 @@ OUT = ROOT / "outputs" / "research"
 SEED = int(hashlib.sha256("|".join(sorted(CMS_IDS)).encode()).hexdigest()[:12], 16)
 SCENARIOS_PER_CONFIGURATION = 30
 TERRAIN_COST = INSTANCE["terrain_cost"]
+SEARCH_DEPTH_LIMIT = min(8, max(2, min(GRID.shape) // 4))
 SEARCH_ALGORITHMS = [("BFS", bfs), ("UCS", uniform_cost_search),
-                     ("DLS", lambda p: depth_limited_search(p, 22)),
-                     ("IDS", lambda p: iterative_deepening_search(p, 22)),
+                     ("DLS", lambda p: depth_limited_search(p, SEARCH_DEPTH_LIMIT)),
+                     ("IDS", lambda p: iterative_deepening_search(p, SEARCH_DEPTH_LIMIT)),
                      ("Greedy", greedy_best_first_search), ("A*", a_star)]
 
 
+def generated_request_cases(grid=None):
+    """Create 20 progressively constrained requests from live instance data."""
+    world = GRID if grid is None else np.asarray(grid)
+    start = tuple(INSTANCE["start"])
+    stops = [tuple(stop) for stop in INSTANCE["delivery_stops"]]
+    cases = []
+    for index in range(8):
+        selected = stops[:1 + index % len(stops)]
+        route = " then ".join(f"({r},{c})" for r, c in selected)
+        algorithm = "A*" if index % 2 == 0 else "UCS"
+        cases.append({"request": f"Plan from ({start[0]},{start[1]}) and visit these delivery stops in this order: {route}. Use {algorithm}.",
+                      "expected_tool": "plan_route", "expected_args": {
+                          "start": list(start), "stops": [list(x) for x in selected],
+                          "algorithm": algorithm, "ordered": True}})
+    for index in range(4):
+        selected = stops[:1 + index % len(stops)]
+        route = " then ".join(f"({r},{c})" for r, c in selected)
+        cases.append({"request": f"Find an A* delivery route from {start}, visit these stops in this order: {route}; avoid mud.",
+                      "expected_tool": "plan_route", "expected_args": {
+                          "start": list(start), "stops": [list(x) for x in selected],
+                          "algorithm": "A*", "ordered": True, "avoid_mud": True}})
+    for index in range(2):
+        selected = stops[:index + 1]
+        route = " then ".join(f"({r},{c})" for r, c in selected)
+        bound = a_star(DeliveryProblem(world, start, selected, TERRAIN_COST)).cost * 2
+        cases.append({"request": f"Plan from {start}, visit these stops in this order: {route}, using A*. Keep total cost under {bound:.0f}.",
+                      "expected_tool": "plan_route", "expected_args": {
+                          "start": list(start), "stops": [list(x) for x in selected],
+                          "algorithm": "A*", "ordered": True, "max_cost": bound}})
+    radius = int(INSTANCE.get("fog_radius_assumption", 4))
+    for position in (start, stops[0]):
+        cases.append({"request": f"Observe the fog map around {position} within radius {radius}.",
+                      "expected_tool": "observe_fog", "expected_args": {
+                          "position": list(position), "radius": radius}})
+    slip = float(INSTANCE["slip_probability"])
+    for index in range(4):
+        selected = stops[:1 + index % len(stops)]
+        route = " then ".join(f"({r},{c})" for r, c in selected)
+        cases.append({"request": f"Simulate delivery from {start} through these stops in this order: {route} with A*, slip probability {slip:.2f}, seed {index}.",
+                      "expected_tool": "simulate", "expected_args": {
+                          "start": list(start), "stops": [list(x) for x in selected],
+                          "algorithm": "A*", "slip_probability": slip, "seed": index}})
+    return cases
+
+
 def generated_requests(grid=None):
-    if grid is None:
-        start = tuple(INSTANCE["start"])
-        stops = [tuple(stop) for stop in INSTANCE["delivery_stops"]]
-    else:
-        rows, cols = grid.shape
-        start = (0, 0)
-        stops = [(rows - 1, cols - 1), (0, cols - 1), (rows - 1, 0)]
-    requests = []
-    for index in range(20):
-        selected = stops[:1 + (index % len(stops))]
-        suffix = " simulate with slip" if index % 4 == 3 else ""
-        destinations = " and ".join(f"({row},{col})" for row, col in selected)
-        requests.append(f"Plan a route from ({start[0]},{start[1]}) to {destinations} using A*{suffix}")
-    return requests
+    return [case["request"] for case in generated_request_cases(grid)]
 
 
 def team_fields():
@@ -64,7 +98,12 @@ def ci95(values):
     if len(values) == 1:
         return mean, mean
     variance = sum((x - mean) ** 2 for x in values) / (len(values) - 1)
-    margin = 1.96 * (variance / len(values)) ** 0.5
+    degrees = len(values) - 1
+    z = 1.96
+    t95 = (z + (z**3 + z) / (4 * degrees)
+           + (5*z**5 + 16*z**3 + 3*z) / (96 * degrees**2)
+           + (3*z**7 + 19*z**5 + 17*z**3 - 15*z) / (384 * degrees**3))
+    margin = t95 * (variance / len(values)) ** 0.5
     return mean - margin, mean + margin
 
 
@@ -100,19 +139,30 @@ def search_scenario(seed, config):
     rng = random.Random(seed)
     grid = GRID.copy()
     start = tuple(INSTANCE["start"])
-    stops = [tuple(stop) for stop in INSTANCE["delivery_stops"]]
+    original_stops = [tuple(stop) for stop in INSTANCE["delivery_stops"][:2]]
+    rng.shuffle(original_stops)
+    scenario_stop_count = 1 + seed % len(original_stops)
+    original_stops = original_stops[:scenario_stop_count]
+    free = [tuple(cell) for cell in np.argwhere(grid >= 0)]
+    stops = []
+    for original in original_stops:
+        nearby = [cell for cell in free if cell not in stops and
+                  abs(cell[0] - original[0]) + abs(cell[1] - original[1]) <= 2]
+        stops.append(rng.choice(nearby) if nearby else original)
     shift = rng.randrange(len(stops))
     stops = stops[shift:] + stops[:shift]
-    fog_enabled = config in {"fog", "fog_one_way"}
-    one_way = config in {"one_way", "fog_one_way"}
-    deadlines = [abs(start[0] - stop[0]) + abs(start[1] - stop[1]) + 8 + (seed % 5) for stop in stops]
+    fog_enabled = config in {"fog", "fog_one_way", "all_twists"}
+    one_way = config in {"one_way", "fog_one_way", "all_twists"}
+    deadlines = ([abs(start[0] - stop[0]) + abs(start[1] - stop[1]) + 8 + (seed % 5)
+                  for stop in stops] if config == "all_twists" else [])
     return grid, start, stops, fog_enabled, one_way, deadlines
 
 
 def run_search_experiments():
     rows = []
-    configurations = ["baseline", "fog", "one_way", "fog_one_way"]
+    configurations = ["baseline", "fog", "one_way", "fog_one_way", "all_twists"]
     for config_index, config in enumerate(configurations):
+        print(f"  search configuration {config} ({SCENARIOS_PER_CONFIGURATION} seeds)", flush=True)
         for scenario in range(SCENARIOS_PER_CONFIGURATION):
             seed = SEED + config_index * 10000 + scenario
             grid, start, stops, fog_enabled, one_way, deadlines = search_scenario(seed, config)
@@ -123,60 +173,81 @@ def run_search_experiments():
                 began = time.perf_counter(); result = solver(problem)
                 row = {"part": "B", "configuration": config, "scenario": scenario,
                        "seed": seed, "algorithm": algorithm, "found": result.found,
+                       "stop_count": len(stops),
                        "cost": result.cost if result.found else "", "nodes_expanded": result.nodes_expanded,
                        "runtime_seconds": result.runtime_seconds, "memory_states": result.max_memory_states,
-                       "path_length": len(result.path), "wall_seconds": time.perf_counter() - began}
+                       "path_length": len(result.path), "depth_limit": SEARCH_DEPTH_LIMIT if algorithm in {"DLS", "IDS"} else "",
+                       "wall_seconds": time.perf_counter() - began}
                 row.update(team_fields()); rows.append(row)
+            if (scenario + 1) % 10 == 0:
+                print(f"    completed {scenario + 1}/{SCENARIOS_PER_CONFIGURATION}", flush=True)
     write_csv(OUT / "part_b_search_raw.csv", rows)
     return rows
 
 
-def game_for_seed(seed, horizon=12):
-    rng = random.Random(seed)
-    passable = {(r, c) for r in range(GRID.shape[0]) for c in range(GRID.shape[1]) if GRID[r, c] >= 0}
-    start = tuple(INSTANCE["start"])
-    targets = [tuple(stop) for stop in INSTANCE["delivery_stops"]]
-    candidates = sorted(passable, key=lambda cell: abs(cell[0] - start[0]) + abs(cell[1] - start[1]), reverse=True)
-    rival = candidates[seed % min(len(candidates), 20)]
-    targets = targets[rng.randrange(len(targets)):] + targets[:rng.randrange(len(targets))]
-    return ReducedDeliveryGame(passable, start, rival, targets[:1], horizon=horizon)
+def game_for_seed(seed, horizon=12, weights=None):
+    from experiments.part_c_adversarial import make_game
+    target_count = len(INSTANCE["delivery_stops"])
+    return make_game(seed, horizon=horizon, weights=weights,
+                     target_index=seed % target_count)
 
 
 def execute_game(game, depth, slip_probability, seed, planner):
     rng = random.Random(seed); state = game.start_state; replans = 0
+    rival_planner = rival_alpha_beta if planner is alpha_beta else rival_minimax
+    slips = 0
+    extra_cost = 0.0
     while game.terminal_value(state) is None:
-        decision = planner(game, state, depth=depth); actual = decision.move
+        decision = planner(game, state, depth=depth)
+        intended_position = dict(game.legal_moves(state.agent)).get(decision.move, state.agent)
+        actual = decision.move
         if rng.random() < slip_probability:
-            actual = rng.choice([action for action, _ in game.legal_moves(state.agent)]); replans += 1
+            legal = game.legal_moves(state.agent)
+            actual = rng.choice([action for action, _ in legal]) if legal else "wait"
+        actual_position = dict(game.legal_moves(state.agent)).get(actual, state.agent)
+        if actual_position != intended_position:
+            slips += 1
+            replans += 1
+            extra_cost += game.movement_cost(actual_position) - game.movement_cost(intended_position)
         state = game.move(state, "agent", actual)
         if game.terminal_value(state) is not None: break
-        state = min((game.move(state, "rival", action) for action, _ in game.legal_moves(state.rival)), key=game.evaluation)
+        rival_decision = rival_planner(game, state, depth=depth)
+        state = game.move(state, "rival", rival_decision.move)
     value = game.terminal_value(state)
-    return ("win" if value == 1 else "loss" if value == -1 else "draw"), replans
+    return ("win" if value == 1 else "loss" if value == -1 else "draw"), replans, slips, extra_cost
 
 
-def run_rival_experiments():
+def run_rival_experiments(weights=None):
     rows = []
+    game_rows = []
     for config, slip in [("deterministic", 0.0), ("stochastic_slip", INSTANCE["slip_probability"])]:
         for scenario in range(SCENARIOS_PER_CONFIGURATION):
-            seed = SEED + 50000 + scenario; game = game_for_seed(seed)
-            for depth in (2, 3, 4):
+            seed = SEED + 50000 + scenario; game = game_for_seed(seed, weights=weights)
+            for depth in range(2, min(int(INSTANCE["adversary_search_depth"]), 6) + 1):
                 for algorithm, planner in (("Minimax", minimax), ("Alpha-Beta", alpha_beta)):
                     decision = planner(game, depth=depth)
-                    outcome, replans = execute_game(game, depth, slip, seed + depth, planner)
                     row = {"part": "C", "configuration": config, "scenario": scenario,
                            "seed": seed, "depth": depth, "algorithm": algorithm,
                            "value": decision.value, "selected_move": decision.move,
                            "nodes": decision.stats.nodes, "cutoffs": decision.stats.cutoffs,
-                           "pruning_percent": "", "outcome": outcome, "replans": replans}
+                           "pruning_percent": "",
+                           "rival_type": game.rival_type}
                     row.update(team_fields()); rows.append(row)
+            game_depth = min(int(INSTANCE["adversary_search_depth"]), 6)
+            outcome, replans, slips, extra_cost = execute_game(game, game_depth, slip, seed, alpha_beta)
+            game_row = {"part": "C-game", "configuration": config, "scenario": scenario,
+                        "seed": seed, "depth": game_depth, "algorithm": "Alpha-Beta",
+                        "rival_type": game.rival_type, "outcome": outcome,
+                        "replans": replans, "slips": slips, "slip_extra_cost": extra_cost}
+            game_row.update(team_fields()); game_rows.append(game_row)
     by_key = {}
     for row in rows: by_key.setdefault((row["configuration"], row["scenario"], row["depth"]), {})[row["algorithm"]] = row
     for pair in by_key.values():
         mm, ab = pair["Minimax"], pair["Alpha-Beta"]
         ab["pruning_percent"] = 100 * (int(mm["nodes"]) - int(ab["nodes"])) / max(1, int(mm["nodes"]))
     write_csv(OUT / "part_c_rival_raw.csv", rows)
-    return rows
+    write_csv(OUT / "part_c_games_raw.csv", game_rows)
+    return rows, game_rows
 
 
 def run_llm_experiments():
@@ -187,38 +258,174 @@ def run_llm_experiments():
         return []
     benchmark_grid = GRID
     interface = AEGISCommandInterface(grid=benchmark_grid, log_path=OUT / "part_d_events.jsonl")
+    cases = generated_request_cases(benchmark_grid)
     rows = []
-    for index, request in enumerate(generated_requests(benchmark_grid)):
+    trace_count = 0
+    traced_requests = set()
+    for index, case in enumerate(cases):
+        request = case["request"]
         for validation in (True, False):
             began = time.perf_counter(); before = len(interface.events)
             trace_events = []
+            direct_success = None; direct_cost = ""; direct_calls = 0; direct_runtime = 0.0
             try:
                 response = interface.handle(request, validation=validation)
                 trace_events = response.get("trace", [])
                 result = response["result"]; args = response["parsed"]["args"]
-                direct = ALGORITHMS[args["algorithm"]](interface._problem(args["start"], args["stops"]))
-                reported_cost = result.get("cost", result.get("planned_cost")); error = ""
-                success = bool(result.get("ok")); direct_match = reported_cost == direct.cost
+                tool = response["parsed"]["tool"]
+                if tool == "plan_route":
+                    direct_agent = AEGISCommandInterface(grid=benchmark_grid)
+                    direct_started = time.perf_counter(); direct_calls = 1
+                    direct = direct_agent.plan_route(args["start"], args["stops"],
+                        args.get("algorithm", "a*"), args.get("avoid_mud", False),
+                        args.get("max_cost"), args.get("one_way"), args.get("fog_radius"),
+                        args.get("ordered", False))
+                    direct_cost = direct["cost"] if direct["found"] else None
+                    reported_cost = result.get("cost")
+                    direct_match = reported_cost == direct_cost
+                    direct_success = bool(direct.get("found"))
+                    direct_runtime = time.perf_counter() - direct_started
+                elif tool == "simulate":
+                    direct_agent = AEGISCommandInterface(grid=benchmark_grid)
+                    direct_started = time.perf_counter(); direct_calls = 1
+                    direct = direct_agent.simulate(args["start"], args["stops"],
+                        args.get("slip_probability"), args.get("seed", 0),
+                        args.get("algorithm", "a*"), args.get("one_way"), args.get("fog_radius"),
+                        args.get("ordered", False))
+                    reported_cost = result.get("executed_cost")
+                    direct_match = reported_cost == direct["executed_cost"]
+                    direct_cost = direct["executed_cost"]
+                    direct_success = bool(direct.get("complete"))
+                    direct_runtime = time.perf_counter() - direct_started
+                else:
+                    direct_agent = AEGISCommandInterface(grid=benchmark_grid)
+                    direct_started = time.perf_counter(); direct_calls = 1
+                    direct = direct_agent.observe_fog(args["position"], args.get("radius", 4))
+                    reported_cost = None
+                    direct_match = direct["visible_cells"] == result["visible_cells"]
+                    direct_success = bool(direct.get("ok"))
+                    direct_runtime = time.perf_counter() - direct_started
+                error = ""
+                success = bool(result.get("ok"))
                 model = response.get("model", ""); cache_hit = response.get("cache_hit", False)
             except ValidationError as exc:
                 success = False; direct_match = False; reported_cost = ""; error = str(exc)
                 model = interface.last_model; cache_hit = interface.last_cache_hit
-                trace_events = [{"phase": event.phase, "name": event.name, "observation": event.observation} for event in interface.events[-8:]]
+                trace_events = [{"phase": event.phase, "name": event.name, "observation": event.observation} for event in interface.events[before:]]
             except Exception as exc:
                 success = False; direct_match = False; reported_cost = ""; error = f"provider_error: {exc}"
                 model = interface.last_model; cache_hit = interface.last_cache_hit
-                trace_events = [{"phase": event.phase, "name": event.name, "observation": event.observation} for event in interface.events[-8:]]
+                trace_events = [{"phase": event.phase, "name": event.name, "observation": event.observation} for event in interface.events[before:]]
+            tool_event = next((event for event in reversed(interface.events[before:])
+                               if event.name == "gemini_langchain.tool_call"), None)
+            parsed = tool_event.observation if tool_event and isinstance(tool_event.observation, dict) else {}
+            actual_tool = parsed.get("tool", "")
+            parsed_args = parsed.get("args", {}) if isinstance(parsed.get("args", {}), dict) else {}
+            if actual_tool and direct_calls == 0:
+                direct_calls = 1
+                direct_started = time.perf_counter()
+                try:
+                    direct_agent = AEGISCommandInterface(grid=benchmark_grid)
+                    if actual_tool == "plan_route":
+                        direct = direct_agent.plan_route(parsed_args["start"], parsed_args["stops"],
+                            parsed_args.get("algorithm", "a*"), parsed_args.get("avoid_mud", False),
+                            parsed_args.get("max_cost"), parsed_args.get("one_way"),
+                            parsed_args.get("fog_radius"), parsed_args.get("ordered", False))
+                        direct_success = bool(direct.get("found")); direct_cost = direct.get("cost", "")
+                    elif actual_tool == "simulate":
+                        direct = direct_agent.simulate(parsed_args["start"], parsed_args["stops"],
+                            parsed_args.get("slip_probability"), parsed_args.get("seed", 0),
+                            parsed_args.get("algorithm", "a*"), parsed_args.get("one_way"),
+                            parsed_args.get("fog_radius"), parsed_args.get("ordered", False))
+                        direct_success = bool(direct.get("complete")); direct_cost = direct.get("executed_cost", "")
+                    else:
+                        direct = direct_agent.observe_fog(parsed_args["position"], parsed_args.get("radius", 4))
+                        direct_success = bool(direct.get("ok"))
+                    direct_match = bool(success) == bool(direct_success)
+                except (ValidationError, KeyError, TypeError, ValueError) as direct_error:
+                    direct_success = False
+                    direct_match = (not success and
+                                    (str(direct_error) == error or "no route" in str(direct_error).lower()
+                                     and "no route" in error.lower()))
+                direct_runtime = time.perf_counter() - direct_started
+            expected_args = case.get("expected_args", {})
+            ignored_constraints = bool(actual_tool and actual_tool != case["expected_tool"])
+            if actual_tool:
+                for key, expected_value in expected_args.items():
+                    actual_value = parsed_args.get(key)
+                    if key == "algorithm":
+                        aliases = {"astar": "a*", "a*": "a*", "ucs": "ucs",
+                                   "uniform cost": "ucs", "bfs": "bfs", "greedy": "greedy"}
+                        a_key = aliases.get(str(actual_value).lower(), str(actual_value).lower())
+                        e_key = aliases.get(str(expected_value).lower(), str(expected_value).lower())
+                        ignored_constraints |= a_key != e_key
+                    elif key == "max_cost":
+                        ignored_constraints |= actual_value is None or (
+                            success and float(result.get("cost", float("inf"))) > float(expected_value))
+                    elif key == "radius" and actual_tool == "observe_fog" and success:
+                        ignored_constraints |= int(result.get("radius", 4)) != int(expected_value)
+                    else:
+                        ignored_constraints |= actual_value != expected_value
+            if success and actual_tool == "plan_route":
+                route = result.get("path", [])
+                if parsed_args.get("avoid_mud"):
+                    ignored_constraints |= any(int(benchmark_grid[tuple(cell)]) == 2 for cell in route)
+                if parsed_args.get("max_cost") is not None:
+                    ignored_constraints = ignored_constraints or float(result.get("cost", 0)) > float(parsed_args["max_cost"])
             print(f"Part D request {index + 1}/20 validation={validation} model={model or 'none'} cache_hit={cache_hit}")
-            if index < 2 and validation:
-                lines = [f"stamp: {GROUP_STAMP}", f"instance_id: {INSTANCE_ID}", f"request: {request}"]
+            has_tool_observation = any(event.get("phase") == "Reason" and event.get("name") == "gemini_langchain.tool_call" for event in trace_events)
+            has_act_observation = any(event.get("phase") == "Act" and event.get("name") in
+                                      {"plan_route.result", "simulate.result", "observe_fog.result"}
+                                      for event in trace_events)
+            if success and index not in traced_requests and trace_count < 2 and has_tool_observation and has_act_observation:
+                trace_count += 1
+                traced_requests.add(index)
+                lines = [f"stamp: {GROUP_STAMP}", f"instance_id: {INSTANCE_ID}", f"request: {request}",
+                         "Reason summary: The selected tool and arguments are shown below; private model reasoning is not recorded."]
                 lines.extend(f"{event['phase']} | {event['name']} | {event.get('observation', {})}" for event in trace_events)
-                (OUT / f"trace_{index + 1}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                (OUT / f"trace_{trace_count}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
             row = {"part": "D", "request_id": index, "request": request,
                    "validation": validation, "mode": interface.mode, "model": model,
+                   "attempted": True, "evaluation_status": "completed" if success else "failed",
                    "cache_hit": cache_hit, "success": success, "cost": reported_cost,
-                   "tool_calls": len(interface.events) - before, "direct_planner_match": direct_match,
+                   "expected_tool": case["expected_tool"], "actual_tool": actual_tool,
+                   "wrong_tool": bool(actual_tool and actual_tool != case["expected_tool"]),
+                   "invented_arguments": bool(set(parsed_args) - {
+                       "plan_route": {"start", "stops", "algorithm", "avoid_mud", "max_cost", "one_way", "fog_radius", "ordered"},
+                       "simulate": {"start", "stops", "algorithm", "slip_probability", "seed", "one_way", "fog_radius", "ordered"},
+                       "observe_fog": {"position", "radius"},
+                   }.get(actual_tool, set())),
+                   "ignored_constraints": ignored_constraints,
+                   "validation_rejected": bool(validation and any(
+                       event.name == "dispatcher.validation" for event in interface.events[before:])),
+                   "tool_calls": int(bool(actual_tool)), "direct_planner_match": direct_match,
+                   "direct_success": direct_success if direct_success is not None else "",
+                   "direct_cost": direct_cost, "direct_tool_calls": direct_calls,
+                   "direct_runtime_seconds": direct_runtime,
                    "runtime_seconds": time.perf_counter() - began, "error": error}
             row.update(team_fields()); rows.append(row)
+            if "No configured Gemini model" in error:
+                print(f"Part D stopped after request {index + 1}: {error}. Completed rows are retained; later parts continue.")
+                for pending_index in range(index, 20):
+                    for pending_validation in (True, False):
+                        if pending_index == index and pending_validation == validation:
+                            continue
+                        pending = cases[pending_index]
+                        skipped = {"part": "D", "request_id": pending_index, "request": pending["request"],
+                                   "validation": pending_validation, "mode": interface.mode, "model": "",
+                                   "attempted": False, "evaluation_status": "not_attempted_provider_unavailable",
+                                   "cache_hit": False, "success": False, "cost": "",
+                                   "expected_tool": pending["expected_tool"], "actual_tool": "",
+                                   "wrong_tool": False, "invented_arguments": False,
+                                   "ignored_constraints": False, "validation_rejected": False,
+                                   "tool_calls": 0, "direct_planner_match": False,
+                                   "direct_success": "", "direct_cost": "",
+                                   "direct_tool_calls": 0, "direct_runtime_seconds": 0.0,
+                                   "runtime_seconds": 0.0,
+                                   "error": "not attempted because all configured Gemini models were unavailable"}
+                        skipped.update(team_fields()); rows.append(skipped)
+                write_csv(OUT / "part_d_llm_raw.csv", rows)
+                return rows
     write_csv(OUT / "part_d_llm_raw.csv", rows); return rows
 
 
@@ -257,43 +464,211 @@ def svg_grouped(path, title, groups, series, ylabel):
     parts.append(f'<text x="{width-20}" y="{height-35}" text-anchor="end" fill="#8aa2b9" font-family="Arial" font-size="11">{GROUP_STAMP}</text><text x="{width-20}" y="{height-20}" text-anchor="end" fill="#8aa2b9" font-family="Arial" font-size="11">instance_id: {INSTANCE_ID}</text></svg>'); path.write_text("".join(parts), encoding="utf-8")
 
 
-def summarize(search_rows, rival_rows, llm_rows, ablation_rows):
+def summarize(search_rows, rival_rows, game_rows, llm_rows, ablation_rows):
     summary_rows = []
-    for algorithm in sorted({row["algorithm"] for row in search_rows}):
-        values = [float(row["cost"]) for row in search_rows if row["algorithm"] == algorithm and row["found"]]
-        lo, hi = ci95(values); row = {"table": "search_summary", "metric": "cost", "group": algorithm, "n": len(values), "mean": sum(values)/len(values) if values else "", "ci95_low": lo, "ci95_high": hi}; row.update(team_fields()); summary_rows.append(row)
-    for label in ("win", "draw", "loss"):
-        values = [int(row["outcome"] == label) for row in rival_rows]; lo, hi = ci95(values); row = {"table": "rival_summary", "metric": label, "group": "all configurations", "n": len(values), "mean": sum(values)/len(values), "ci95_low": lo, "ci95_high": hi}; row.update(team_fields()); summary_rows.append(row)
-    if llm_rows:
-        values = [int(row["success"]) for row in llm_rows]; lo, hi = ci95(values); row = {"table": "llm_summary", "metric": "success_rate", "group": "gemini_langchain", "n": len(values), "mean": sum(values)/len(values), "ci95_low": lo, "ci95_high": hi}; row.update(team_fields()); summary_rows.append(row)
+    def add(table, metric, group, values, interval=None):
+        values = [float(value) for value in values]
+        if not values:
+            return
+        low, high = interval if interval is not None else ci95(values)
+        row = {"table": table, "metric": metric, "group": group, "n": len(values),
+               "mean": sum(values) / len(values), "ci95_low": low, "ci95_high": high}
+        row.update(team_fields())
+        summary_rows.append(row)
+
+    for configuration in sorted({row["configuration"] for row in search_rows}):
+        for algorithm in sorted({row["algorithm"] for row in search_rows}):
+            selected = [row for row in search_rows if row["configuration"] == configuration
+                        and row["algorithm"] == algorithm and row["found"]]
+            group = f"{configuration}/{algorithm}"
+            for metric, key in (("solution_cost", "cost"), ("nodes_expanded", "nodes_expanded"),
+                                ("runtime_seconds", "runtime_seconds"), ("memory_states", "memory_states")):
+                add("search_summary", metric, group, [row[key] for row in selected])
+    for configuration in sorted({row["configuration"] for row in game_rows}):
+        for label in ("win", "draw", "loss"):
+            outcomes = [row["outcome"] for row in game_rows if row["configuration"] == configuration]
+            rate = sum(outcome == label for outcome in outcomes) / len(outcomes) if outcomes else 0.0
+            add("rival_summary", label, configuration, [int(outcome == label) for outcome in outcomes],
+                confidence_interval(rate, len(outcomes)))
+    for validation in (True, False):
+        selected = [row for row in llm_rows if row.get("validation") == validation]
+        group = f"Gemini validation={validation}"
+        outcomes = [int(row["success"]) for row in selected]
+        rate = sum(outcomes) / len(outcomes) if outcomes else 0.0
+        add("llm_summary", "success_rate", group, outcomes,
+            confidence_interval(rate, len(outcomes)) if outcomes else None)
+        add("llm_summary", "tool_calls", group, [row["tool_calls"] for row in selected])
+        add("llm_summary", "solution_cost", group,
+            [row["cost"] for row in selected if row.get("cost") not in (None, "")])
+        direct_rows = [row for row in selected if row.get("direct_success") not in (None, "")]
+        direct_outcomes = [int(row["direct_success"]) for row in direct_rows]
+        direct_rate = sum(direct_outcomes) / len(direct_outcomes) if direct_outcomes else 0.0
+        add("llm_summary", "direct_success_rate", group, direct_outcomes,
+            confidence_interval(direct_rate, len(direct_outcomes)) if direct_outcomes else None)
+        add("llm_summary", "direct_tool_calls", group,
+            [row["direct_tool_calls"] for row in selected])
+        add("llm_summary", "direct_solution_cost", group,
+            [row["direct_cost"] for row in direct_rows if row.get("direct_cost") not in (None, "")])
     for variant in ("A*_default_heuristic", "A*_heuristic_ablated"):
-        values = [float(row["nodes_expanded"]) for row in ablation_rows if row["variant"] == variant]; lo, hi = ci95(values); row = {"table": "ablation_summary", "metric": "nodes_expanded", "group": variant, "n": len(values), "mean": sum(values)/len(values), "ci95_low": lo, "ci95_high": hi}; row.update(team_fields()); summary_rows.append(row)
-    write_csv(OUT / "summary_tables.csv", summary_rows); return summary_rows
+        selected = [row for row in ablation_rows if row["variant"] == variant]
+        for metric in ("nodes_expanded", "runtime_seconds", "cost"):
+            add("ablation_summary", metric, variant,
+                [row[metric] for row in selected if row.get(metric) not in (None, "")])
+    write_csv(OUT / "summary_tables.csv", summary_rows)
+    return summary_rows
 
 
-def make_figures(search_rows, rival_rows, ablation_rows):
-    means = {}
+def make_failure_log(search_rows, rival_rows, game_rows, llm_rows):
+    failures = []
     for row in search_rows:
-        if row["found"]: means.setdefault(row["algorithm"], []).append(float(row["runtime_seconds"]) * 1000)
-    svg_bar(OUT / "search_runtime_ms.svg", "Part B mean runtime by algorithm", list(means), [sum(v)/len(v) for v in means.values()], "milliseconds")
+        if not row["found"]:
+            failures.append({"part": "B", "scenario": row["scenario"],
+                "configuration": row["configuration"], "failure": "no route found",
+                "detail": f"algorithm={row['algorithm']}", **team_fields()})
+    for row in game_rows:
+        if row["outcome"] == "loss":
+            failures.append({"part": "C", "scenario": row["scenario"],
+                "configuration": row["configuration"], "failure": "delivery agent lost",
+                "detail": f"depth={row['depth']}, algorithm={row['algorithm']}", **team_fields()})
+    for row in llm_rows:
+        if not row["success"] or row.get("wrong_tool") or row.get("invented_arguments") or row.get("ignored_constraints"):
+            failures.append({"part": "D", "scenario": row["request_id"],
+                "configuration": f"validation={row['validation']}",
+                "failure": row.get("error") or "dispatcher tool or constraint issue",
+                "detail": f"wrong_tool={row.get('wrong_tool')}; invented_arguments={row.get('invented_arguments')}; ignored_constraints={row.get('ignored_constraints')}",
+                **team_fields()})
+    if not failures:
+        failures.append({"part": "all", "scenario": "all", "configuration": "all",
+                         "failure": "no failures observed in this run",
+                         "detail": "All recorded experiment outcomes were successful.",
+                         **team_fields()})
+    write_csv(OUT / "failure_analysis.csv", failures)
+    return failures
+
+
+def svg_intervals(path, title, labels, means, lows, highs, ylabel, percent=False):
+    width, height, left, bottom = 1080, 620, 95, 105
+    ymax = 1.0 if percent else max(highs, default=1.0) * 1.12
+    ymax = ymax or 1.0
+    step = (width - left - 45) / max(1, len(labels))
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">',
+        '<rect width="100%" height="100%" fill="#07111f"/>',
+        f'<text x="{width/2}" y="42" text-anchor="middle" fill="#e8f2f8" font-family="Arial" font-size="24" font-weight="bold">{title}</text>',
+        f'<text x="22" y="{height/2}" fill="#25d9ff" transform="rotate(-90 22 {height/2})" font-family="Arial">{ylabel}</text>']
+    for i, (label, mean, low, high) in enumerate(zip(labels, means, lows, highs)):
+        x = left + i * step + step / 2
+        y_mean = height - bottom - mean / ymax * (height - 170)
+        y_low = height - bottom - low / ymax * (height - 170)
+        y_high = height - bottom - high / ymax * (height - 170)
+        display = mean * 100 if percent else mean
+        parts.append(f'<rect x="{x-step*.22:.1f}" y="{y_mean:.1f}" width="{step*.44:.1f}" height="{height-bottom-y_mean:.1f}" fill="#25d9ff" rx="4"/>')
+        parts.append(f'<line x1="{x:.1f}" y1="{y_high:.1f}" x2="{x:.1f}" y2="{y_low:.1f}" stroke="#ffc857" stroke-width="3"/><line x1="{x-7:.1f}" y1="{y_high:.1f}" x2="{x+7:.1f}" y2="{y_high:.1f}" stroke="#ffc857"/><line x1="{x-7:.1f}" y1="{y_low:.1f}" x2="{x+7:.1f}" y2="{y_low:.1f}" stroke="#ffc857"/>')
+        parts.append(f'<text x="{x:.1f}" y="{y_mean-8:.1f}" text-anchor="middle" fill="#e8f2f8" font-family="Arial" font-size="12">{display:.2f}</text>')
+        parts.append(f'<text x="{x:.1f}" y="{height-62}" text-anchor="middle" fill="#8aa2b9" font-family="Arial" font-size="12">{label}</text>')
+    parts.append(f'<text x="{width-15}" y="{height-31}" text-anchor="end" fill="#8aa2b9" font-family="Arial" font-size="10">{GROUP_STAMP}</text><text x="{width-15}" y="{height-15}" text-anchor="end" fill="#8aa2b9" font-family="Arial" font-size="10">instance_id: {INSTANCE_ID}</text></svg>')
+    path.write_text("".join(parts), encoding="utf-8")
+
+
+def make_figures(search_rows, rival_rows, game_rows, ablation_rows, llm_rows):
+    algorithms = sorted({row["algorithm"] for row in search_rows})
+    runtime = {name: [float(row["runtime_seconds"]) * 1000 for row in search_rows
+                      if row["algorithm"] == name and row["found"]] for name in algorithms}
+    nodes = {name: [int(row["nodes_expanded"]) for row in search_rows
+                    if row["algorithm"] == name and row["found"]] for name in algorithms}
+    for filename, title, source, ylabel in (
+        ("graph1_search_runtime.svg", "Search runtime by algorithm", runtime, "milliseconds"),
+        ("graph2_search_nodes.svg", "Search nodes expanded by algorithm", nodes, "mean nodes"),
+    ):
+        labels = list(source)
+        svg_bar(OUT / filename, title, labels,
+                [sum(source[label]) / len(source[label]) if source[label] else 0 for label in labels], ylabel)
+    means, lows, highs, depths = [], [], [], sorted({int(row["depth"]) for row in rival_rows})
+    grouped = {str(depth): {} for depth in depths}
+    for depth in depths:
+        for algorithm in ("Minimax", "Alpha-Beta"):
+            values = [int(row["nodes"]) for row in rival_rows
+                      if int(row["depth"]) == depth and row["algorithm"] == algorithm]
+            grouped[str(depth)][algorithm] = sum(values) / len(values) if values else 0
+    svg_grouped(OUT / "graph3_rival_nodes.svg", "Minimax and Alpha-Beta nodes by depth",
+                grouped, ["Minimax", "Alpha-Beta"], "mean nodes")
+    for label in ("win", "draw", "loss"):
+        outcomes = [row["outcome"] for row in game_rows]
+        n = len(outcomes); rate = sum(x == label for x in outcomes) / n if n else 0.0
+        low, high = confidence_interval(rate, n)
+        means.append(rate); lows.append(low); highs.append(high)
+    svg_intervals(OUT / "graph4_rival_outcomes_ci.svg", "Rival game outcomes with 95% Wilson intervals",
+                  ["win", "draw", "loss"], means, lows, highs, "rate", percent=True)
+    configurations = sorted({row["configuration"] for row in search_rows})
+    means, lows, highs = [], [], []
+    for config in configurations:
+        values = [int(row["found"]) for row in search_rows
+                  if row["configuration"] == config and row["algorithm"] == "A*"]
+        rate = sum(values) / len(values) if values else 0.0
+        low, high = confidence_interval(rate, len(values))
+        means.append(rate); lows.append(low); highs.append(high)
+    svg_intervals(OUT / "graph5_scenario_success_ci.svg", "A* scenario success by configuration",
+                  configurations, means, lows, highs, "success rate", percent=True)
+    ablation = {}
+    for row in ablation_rows:
+        ablation.setdefault(row["variant"], []).append(float(row["nodes_expanded"]))
+    svg_bar(OUT / "graph6_ablation_nodes.svg", "Heuristic ablation: expanded nodes",
+            list(ablation), [sum(x) / len(x) for x in ablation.values()], "mean nodes")
+    ablation_cost = {}
+    for row in ablation_rows:
+        if row.get("cost") not in (None, ""):
+            ablation_cost.setdefault(row["variant"], []).append(float(row["cost"]))
+    svg_bar(OUT / "graph7_ablation_cost.svg", "Heuristic ablation: solution cost",
+            list(ablation_cost), [sum(x) / len(x) for x in ablation_cost.values()], "mean cost")
+    valid_llm = [row for row in llm_rows if row.get("model")]
+    if valid_llm:
+        labels, means, lows, highs = [], [], [], []
+        for validation in (True, False):
+            values = [int(row["success"]) for row in valid_llm if row["validation"] == validation]
+            rate = sum(values) / len(values) if values else 0.0
+            low, high = confidence_interval(rate, len(values))
+            labels.append("validated" if validation else "raw extraction")
+            means.append(rate); lows.append(low); highs.append(high)
+        svg_intervals(OUT / "graph8_dispatch_success_ci.svg", "Live Gemini request success with 95% intervals",
+                      labels, means, lows, highs, "success rate", percent=True)
+    else:
+        (OUT / "graph8_dispatch_success_ci.svg").write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="620"><rect width="100%" height="100%" fill="#07111f"/><text x="540" y="250" text-anchor="middle" fill="#e8f2f8" font-family="Arial" font-size="24">Live Gemini evaluation unavailable</text><text x="540" y="290" text-anchor="middle" fill="#8aa2b9" font-family="Arial" font-size="16">No model-backed observations were recorded. No synthetic metrics are shown.</text><text x="1060" y="580" text-anchor="end" fill="#8aa2b9" font-family="Arial" font-size="10">{GROUP_STAMP}</text><text x="1060" y="600" text-anchor="end" fill="#8aa2b9" font-family="Arial" font-size="10">instance_id: {INSTANCE_ID}</text></svg>', encoding="utf-8")
+    # Retain existing named figures for readers of earlier result folders.
+    svg_bar(OUT / "search_runtime_ms.svg", "Part B mean runtime by algorithm",
+            list(runtime), [sum(v)/len(v) if v else 0 for v in runtime.values()], "milliseconds")
     rival_groups = {}
     for row in rival_rows:
-        rival_groups.setdefault(row["configuration"], {}).setdefault(row["algorithm"], 0); rival_groups[row["configuration"]][row["algorithm"]] += int(row["nodes"])
-    svg_grouped(OUT / "rival_nodes.svg", "Part C node counts by execution configuration", rival_groups, ["Minimax", "Alpha-Beta"], "total nodes")
-    ab_groups = {}
-    for row in ablation_rows: ab_groups.setdefault(row["variant"], []).append(float(row["nodes_expanded"]))
-    svg_bar(OUT / "heuristic_ablation.svg", "A* heuristic ablation", list(ab_groups), [sum(v)/len(v) for v in ab_groups.values()], "mean expanded nodes")
+        rival_groups.setdefault(row["configuration"], {}).setdefault(row["algorithm"], 0)
+        rival_groups[row["configuration"]][row["algorithm"]] += int(row["nodes"])
+    svg_grouped(OUT / "rival_nodes.svg", "Part C node counts by execution configuration",
+                rival_groups, ["Minimax", "Alpha-Beta"], "total nodes")
+    svg_bar(OUT / "heuristic_ablation.svg", "A* heuristic ablation", list(ablation),
+            [sum(v)/len(v) for v in ablation.values()], "mean expanded nodes")
 
 
-def main():
+def main(rival_weights=None):
     OUT.mkdir(parents=True, exist_ok=True)
-    manifest = {"seed": SEED, "stamp": GROUP_STAMP, "instance_id": INSTANCE_ID, "instance": INSTANCE, "scenarios_per_configuration": SCENARIOS_PER_CONFIGURATION, "search_configurations": ["baseline", "fog", "one_way", "fog_one_way"], "rival_configurations": ["deterministic", "stochastic_slip"], "members": MEMBERS, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    for item in OUT.iterdir():
+        if item.is_file():
+            item.unlink()
+        elif item.is_dir():
+            import shutil
+            shutil.rmtree(item)
+    manifest = {"seed": SEED, "stamp": GROUP_STAMP, "instance_id": INSTANCE_ID, "instance": INSTANCE, "scenarios_per_configuration": SCENARIOS_PER_CONFIGURATION, "search_configurations": ["baseline", "fog", "one_way", "fog_one_way", "all_twists"], "search_depth_limit": SEARCH_DEPTH_LIMIT, "rival_configurations": ["deterministic", "stochastic_slip"], "members": MEMBERS, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(GROUP_STAMP); print(f"instance_id: {INSTANCE_ID}"); print("Running Part B search experiments..."); search_rows = run_search_experiments(); print(f"  raw rows: {len(search_rows)}")
-    print("Running Part C rival experiments..."); rival_rows = run_rival_experiments(); print(f"  raw rows: {len(rival_rows)}")
+    weight_rows = []
+    tuning_path = ROOT / "part_c" / "results" / "weight_tuning.csv"
+    if tuning_path.exists():
+        with tuning_path.open(newline="", encoding="utf-8") as stream:
+            weight_rows = list(csv.DictReader(stream))
+        write_csv(OUT / "part_c_weight_tuning_raw.csv", weight_rows)
+    print("Running Part C rival experiments..."); rival_rows, game_rows = run_rival_experiments(rival_weights); print(f"  search rows: {len(rival_rows)}; game rows: {len(game_rows)}")
     print("Running Part D request evaluation..."); llm_rows = run_llm_experiments(); print(f"  requests: {len(llm_rows)}")
     print("Running A* heuristic ablation..."); ablation_rows = run_ablation(); print(f"  raw rows: {len(ablation_rows)}")
-    summarize(search_rows, rival_rows, llm_rows, ablation_rows); make_figures(search_rows, rival_rows, ablation_rows)
+    summarize(search_rows, rival_rows, game_rows, llm_rows, ablation_rows)
+    make_failure_log(search_rows, rival_rows, game_rows, llm_rows)
+    make_figures(search_rows, rival_rows, game_rows, ablation_rows, llm_rows)
     print(f"Complete. Raw data and figures: {OUT}")
 
 

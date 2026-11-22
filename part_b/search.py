@@ -16,7 +16,7 @@ import numpy as np
 
 from world.flood import advance_flood
 from world.grid import TERRAIN_NAMES
-from world.transitions import legal_neighbors
+from world.transitions import DELTAS, legal_neighbors
 from world.fog import visible_mask
 
 Cell = tuple[int, int]
@@ -48,11 +48,14 @@ class DeliveryProblem:
     def __init__(self, grid, start, delivery_stops, terrain_cost,
                  allowed_edges=None, flooded_cells=(), flood_interval=5,
                  flood_enabled=False, fog_enabled=False, fog_radius=4,
-                 deadlines=None, late_penalty=10.0):
+                 deadlines=None, late_penalty=10.0,
+                 heuristic_variant="custom", heuristic_weight=1.5):
         self.grid = np.asarray(grid, dtype=int)
         self.start = tuple(start)
         self.stops = tuple(tuple(x) for x in delivery_stops)
         self.terrain_cost = dict(terrain_cost)
+        if not self.terrain_cost or min(float(v) for v in self.terrain_cost.values()) <= 0:
+            raise ValueError("terrain costs must be positive")
         self.allowed_edges = allowed_edges
         self.flood_interval = flood_interval
         self.flood_enabled = flood_enabled
@@ -60,7 +63,24 @@ class DeliveryProblem:
         self.fog_radius = int(fog_radius)
         self.deadlines = tuple(deadlines or ())
         self.late_penalty = float(late_penalty)
+        if any(int(deadline) < 0 for deadline in self.deadlines):
+            raise ValueError("deadlines must be non-negative timesteps")
+        if self.late_penalty < 0:
+            raise ValueError("late penalty must be non-negative")
+        self.heuristic_variant = heuristic_variant
+        self.heuristic_weight = float(heuristic_weight)
+        if heuristic_variant not in {"custom", "scaled_manhattan", "farthest"}:
+            raise ValueError("unknown heuristic variant")
+        if self.heuristic_weight < 1:
+            raise ValueError("heuristic_weight must be at least 1")
         self.initial_flooded = frozenset(tuple(x) for x in flooded_cells)
+        self.time_dependent = bool(self.flood_enabled or self.deadlines)
+        if self.deadlines:
+            self.time_cap = max(self.deadlines) + 1
+        elif self.flood_enabled:
+            self.time_cap = (self.grid.size + 1) * max(1, int(self.flood_interval))
+        else:
+            self.time_cap = None
         if not self._passable(self.start):
             raise ValueError("start must be passable")
 
@@ -77,18 +97,45 @@ class DeliveryProblem:
         r, c = cell
         return 0 <= r < self.grid.shape[0] and 0 <= c < self.grid.shape[1] and self.grid[cell] >= 0
 
+    def state_key(self, state):
+        """Collapse time in static worlds while retaining all twist state."""
+        time = state.time if self.time_dependent else None
+        return (state.position, state.delivered, time, state.flooded,
+                state.known_cells)
+
     def successors(self, state):
-        for nxt in legal_neighbors(self.grid, state.position, self.allowed_edges):
-            new_time = state.time + 1
+        if self.fog_enabled:
+            neighbors = []
+            for dr, dc in DELTAS:
+                cell = (state.position[0] + dr, state.position[1] + dc)
+                if not (0 <= cell[0] < self.grid.shape[0] and
+                        0 <= cell[1] < self.grid.shape[1]):
+                    continue
+                if self.allowed_edges is not None and (state.position, cell) not in self.allowed_edges:
+                    continue
+                if cell in state.known_cells and self.grid[cell] < 0:
+                    continue
+                neighbors.append(cell)
+        else:
+            neighbors = legal_neighbors(self.grid, state.position, self.allowed_edges)
+        new_time = state.time + 1
+        if self.time_cap is not None:
+            new_time = min(new_time, self.time_cap)
+        elif not self.time_dependent:
+            new_time = 0
+        for nxt in neighbors:
             new_grid, new_flooded = advance_flood(
                 self.grid, state.flooded, new_time, self.flood_interval,
                 self.flood_enabled)
-            if new_grid[nxt] < 0:
+            if not self.fog_enabled and new_grid[nxt] < 0:
                 continue
-            terrain = TERRAIN_NAMES[int(new_grid[nxt])]
             delivered = set(state.delivered)
-            delivery_cost = float(self.terrain_cost[terrain])
             was_known = (not self.fog_enabled) or nxt in state.known_cells
+            if self.fog_enabled and not was_known:
+                delivery_cost = min(float(v) for v in self.terrain_cost.values())
+            else:
+                terrain = TERRAIN_NAMES[int(new_grid[nxt])]
+                delivery_cost = float(self.terrain_cost[terrain])
             for i, stop in enumerate(self.stops):
                 if stop == nxt:
                     delivered.add(i)
@@ -96,18 +143,29 @@ class DeliveryProblem:
                         delivery_cost += self.late_penalty
             known = state.known_cells
             if self.fog_enabled:
-                known = known | frozenset(map(tuple, np.argwhere(visible_mask(self.grid.shape, nxt, self.fog_radius))))
-                if not was_known:
-                    delivery_cost = min(float(v) for v in self.terrain_cost.values())
+                # The assigned fog rule models only the current sensor window.
+                # The simulator replans after every move, so prior windows do
+                # not need to be carried as a path-dependent memory map.
+                known = frozenset(map(tuple, np.argwhere(
+                    visible_mask(self.grid.shape, nxt, self.fog_radius))))
             yield SearchState(nxt, frozenset(delivered), new_time,
                               frozenset(new_flooded), frozenset(known)), delivery_cost
 
-    def heuristic(self, state, inadmissible=False):
+    def heuristic(self, state, inadmissible=False, variant=None):
         remaining = [self.stops[i] for i in range(len(self.stops))
                      if i not in state.delivered]
         if not remaining:
             return 0.0
         unit = min(float(v) for v in self.terrain_cost.values())
+        mode = variant or self.heuristic_variant
+        if mode == "scaled_manhattan":
+            distance = min(abs(state.position[0] - stop[0]) +
+                           abs(state.position[1] - stop[1]) for stop in remaining)
+            return float(distance * unit)
+        if mode == "farthest":
+            distance = max(abs(state.position[0] - stop[0]) +
+                           abs(state.position[1] - stop[1]) for stop in remaining)
+            return float(distance * unit)
         # Minimum cost Hamiltonian completion in an obstacle-free Manhattan
         # relaxation.  It is a lower bound because every real move changes one
         # coordinate by one and all terrain costs are at least unit.
@@ -116,9 +174,7 @@ class DeliveryProblem:
                    for order in permutations(remaining))
         value = float(best * unit)
         if inadmissible:
-            # Deliberately overestimates by pricing every relaxed step as the
-            # maximum terrain cost. Used only for the requested experiment.
-            value = float(best * max(float(v) for v in self.terrain_cost.values()))
+            value *= self.heuristic_weight
         return value
 
 
@@ -139,13 +195,16 @@ def _result(name, started, expanded, frontier, memory, cost, path_states, found)
 def bfs(problem):
     from collections import deque
     started = perf_counter(); root = problem.initial_state(); q = deque([root])
-    parent = {}; cost = {root: 0.0}; seen = {root}; expanded = 0; peak = 1
+    parent = {}; cost = {root: 0.0}; seen = {problem.state_key(root)}; expanded = 0; peak = 1
     while q:
         state = q.popleft(); expanded += 1
         if problem.is_goal(state): return _result("BFS", started, expanded, peak, len(seen), cost[state], _reconstruct(parent, state), True)
-        for nxt, step in problem.successors(state):
-            if nxt not in seen:
-                seen.add(nxt); parent[nxt] = state; cost[nxt] = cost[state] + step; q.append(nxt)
+        children = list(problem.successors(state))
+        children.sort(key=lambda item: problem.heuristic(item[0]))
+        for nxt, step in children:
+            key = problem.state_key(nxt)
+            if key not in seen:
+                seen.add(key); parent[nxt] = state; cost[nxt] = cost[state] + step; q.append(nxt)
         peak = max(peak, len(q))
     return _result("BFS", started, expanded, peak, len(seen), 0, None, False)
 
@@ -153,16 +212,18 @@ def bfs(problem):
 def _best_first(problem, mode, inadmissible=False):
     started = perf_counter(); root = problem.initial_state(); serial = count()
     heap = [(problem.heuristic(root, inadmissible) if mode == "greedy" else 0.0, next(serial), root)]
-    g = {root: 0.0}; parent = {}; expanded = 0; peak = 1; closed = set()
+    g = {problem.state_key(root): 0.0}; parent = {}; expanded = 0; peak = 1; closed = set()
     while heap:
         _, _, state = heappop(heap)
-        if state in closed: continue
-        closed.add(state); expanded += 1
-        if problem.is_goal(state): return _result("Greedy Best-First" if mode == "greedy" else "Uniform Cost Search" if mode == "ucs" else "A*", started, expanded, peak, len(closed) + len(heap), g[state], _reconstruct(parent, state), True)
+        key = problem.state_key(state)
+        if key in closed: continue
+        closed.add(key); expanded += 1
+        if problem.is_goal(state): return _result("Greedy Best-First" if mode == "greedy" else "Uniform Cost Search" if mode == "ucs" else "A*", started, expanded, peak, len(closed) + len(heap), g[key], _reconstruct(parent, state), True)
         for nxt, step in problem.successors(state):
-            new_g = g[state] + step
-            if new_g < g.get(nxt, float("inf")):
-                g[nxt] = new_g; parent[nxt] = state
+            next_key = problem.state_key(nxt)
+            new_g = g[key] + step
+            if new_g < g.get(next_key, float("inf")):
+                g[next_key] = new_g; parent[nxt] = state
                 h = problem.heuristic(nxt, inadmissible) if mode in ("greedy", "astar") else 0
                 heappush(heap, (h if mode == "greedy" else new_g + h, next(serial), nxt))
         peak = max(peak, len(heap))
@@ -175,18 +236,23 @@ def a_star(problem, inadmissible=False): return _best_first(problem, "astar", in
 
 
 def depth_limited_search(problem, limit):
+    if limit < 0:
+        raise ValueError("depth limit must be non-negative")
     started = perf_counter(); root = problem.initial_state(); expanded = 0; peak = 1; memory = 0
     def visit(state, depth, path, cost):
         nonlocal expanded, peak, memory
         expanded += 1; memory = max(memory, len(path)); peak = max(peak, len(path))
         if problem.is_goal(state): return state, cost, [state]
         if depth == limit: return None
-        for nxt, step in problem.successors(state):
-            if nxt in path: continue
-            found = visit(nxt, depth + 1, path | {nxt}, cost + step)
+        children = list(problem.successors(state))
+        children.sort(key=lambda item: problem.heuristic(item[0]))
+        for nxt, step in children:
+            key = problem.state_key(nxt)
+            if key in path: continue
+            found = visit(nxt, depth + 1, path | {key}, cost + step)
             if found: return found[0], found[1], [state] + found[2]
         return None
-    found = visit(root, 0, {root}, 0.0)
+    found = visit(root, 0, {problem.state_key(root)}, 0.0)
     if found:
         goal, cost, chain = found
         return _result("Depth-Limited Search", started, expanded, peak, memory, cost, (chain, [s.position for s in chain]), True)

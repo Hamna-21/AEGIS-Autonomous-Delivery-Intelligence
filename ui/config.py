@@ -2,12 +2,10 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from common import load_instance
+from config import INSTANCE_ID
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTANCE = load_instance()
-PAGES = ["Mission Control", "AI Assistant", "Algorithm Laboratory", "Rival Intelligence",
-         "Environment Laboratory", "Research Analytics", "Reports", "System Architecture", "Settings"]
+PAGES = ["Mission Control", "Part D: LLM Dispatcher", "Analytics"]
 
 
 @dataclass(frozen=True)
@@ -16,3 +14,4 @@ class AppContext:
     start: tuple
     rival: tuple
     stops: list
+    instance_id: str = INSTANCE_ID

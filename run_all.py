@@ -1,6 +1,7 @@
 """Run the complete OEL pipeline and publish outputs under results/."""
 from pathlib import Path
 import os
+import runpy
 import shutil
 
 from experiments.run_all import main as run_research
@@ -10,14 +11,31 @@ ROOT = Path(__file__).resolve().parent
 
 
 def main():
-    run_research()
+    print("Running Part A world and benchmark evidence...")
+    runpy.run_path(str(ROOT / "part_a.py"), run_name="__main__")
+    print("Running Part B route-planning evidence...")
+    from experiments.part_b_search import main as run_part_b
+    run_part_b()
+    print("Running Part C adversarial and weight-tuning evidence...")
+    from experiments.part_c_adversarial import main as run_part_c
+    tuned_weights = run_part_c()
+    run_research(tuned_weights)
     source = ROOT / "outputs" / "research"
     target = ROOT / "results"
     target.mkdir(exist_ok=True)
+    for item in target.iterdir():
+        if item.is_file():
+            item.unlink()
+        elif item.is_dir():
+            shutil.rmtree(item)
     for item in source.iterdir():
         destination = target / item.name
         if item.is_file():
             shutil.copy2(item, destination)
+    for part in ("part_a", "part_b", "part_c"):
+        part_source = ROOT / part / "results"
+        if part_source.exists():
+            shutil.copytree(part_source, target / part, dirs_exist_ok=True)
     if not os.getenv("GOOGLE_API_KEY"):
         print("Part D traces skipped: GOOGLE_API_KEY is not set.")
     if not os.getenv("GOOGLE_API_KEY"):
