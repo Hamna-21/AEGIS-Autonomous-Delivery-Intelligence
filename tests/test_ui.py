@@ -6,11 +6,12 @@ from unittest.mock import patch
 
 import numpy as np
 
-from ui.app import build_context, load_ui_grid, make_edges, make_problem, run_search
+from ui.app import build_context, load_ui_grid, make_edges, make_problem, run_search, main
 from ui.backend import custom_mission, generated_scenario, official_mission, validate_mission
-from ui.pages import analytics, assistant, mission_control
+from ui.pages import (_build_rival_game, analytics, assistant, mission_control,
+                      rival_intelligence, route_planning, world_model, render)
 from ui.components import inject_styles
-from part_c.game import ReducedDeliveryGame
+from part_c.game import ReducedDeliveryGame, rival_alpha_beta
 from common import MEMBERS, stamp
 from config import CMS_IDS, INSTANCE, INSTANCE_ID
 from oel_instance import make_instance
@@ -29,9 +30,40 @@ class TestSessionState(dict):
 
 
 class UITests(unittest.TestCase):
-    def test_navigation_has_one_location_for_simulation_dispatcher_and_analytics(self):
-        self.assertEqual(PAGES, ["Mission Control", "Part D: LLM Dispatcher", "Analytics"])
+    def test_navigation_has_one_location_for_each_oel_area_and_analytics(self):
+        self.assertEqual(PAGES, ["A · World Model", "B · Route Planning",
+                                 "C · Rival Intelligence", "D · LLM Dispatcher",
+                                 "E · Integration & Mission Control", "Analytics"])
         self.assertEqual(len(PAGES), len(set(PAGES)))
+        self.assertTrue(all("Part" not in page for page in PAGES))
+
+    def test_navigation_dispatches_all_six_single_home_sections(self):
+        ctx = build_context()
+        routes = {
+            "A · World Model": "world_model",
+            "B · Route Planning": "route_planning",
+            "C · Rival Intelligence": "rival_intelligence",
+            "D · LLM Dispatcher": "assistant",
+            "E · Integration & Mission Control": "mission_control",
+            "Analytics": "analytics",
+        }
+        for label, function_name in routes.items():
+            with self.subTest(section=label), patch(f"ui.pages.{function_name}") as page:
+                render(label, ctx)
+                page.assert_called_once_with(ctx)
+
+    def test_sidebar_lists_all_members_and_live_instance_id(self):
+        ctx = build_context()
+        with patch("ui.app.st") as fake_st, patch("ui.app.inject_styles"), \
+                patch("ui.app.build_context", return_value=ctx), \
+                patch("ui.app.render"):
+            fake_st.sidebar.radio.return_value = PAGES[0]
+            main()
+        sidebar_text = repr(fake_st.sidebar.caption.call_args_list)
+        self.assertIn(f"Instance ID: {ctx.instance_id}", sidebar_text)
+        for name, cms_id in MEMBERS:
+            self.assertIn(name, sidebar_text)
+            self.assertIn(cms_id, sidebar_text)
 
     def test_hamna_first_in_shared_stamp_without_changing_generated_instance(self):
         self.assertEqual(MEMBERS[0], ("Hamna Mushtaq", "486820"))
@@ -116,7 +148,20 @@ class UITests(unittest.TestCase):
             values.append(game.evaluation(game.start_state))
         self.assertEqual(len(set(values)), 3)
 
-    def test_mission_control_explains_real_rival_rules_and_live_state(self):
+    def test_rival_analysis_uses_real_agent_and_rival_roles_and_legal_moves(self):
+        ctx = build_context()
+        game = _build_rival_game(ctx, ctx.start, ctx.rival, ctx.stops[0],
+                                 "chaser", 2, one_way=False)
+        self.assertEqual(game.start_state.agent, ctx.start)
+        self.assertEqual(game.start_state.rival, ctx.rival)
+        from part_c.game import rival_alpha_beta, rival_minimax
+        minimax_result = rival_minimax(game, game.start_state, depth=2)
+        alpha_beta_result = rival_alpha_beta(game, game.start_state, depth=2)
+        self.assertEqual(minimax_result.value, alpha_beta_result.value)
+        self.assertIn(minimax_result.move,
+                      dict(game.legal_moves(game.start_state.rival)))
+
+    def test_mission_control_shows_simulation_controls_and_live_metrics(self):
         ctx = build_context()
         with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"), patch("ui.pages.draw"):
             rendered_columns = []
@@ -126,138 +171,258 @@ class UITests(unittest.TestCase):
                 rendered_columns.extend(values)
                 for value in values:
                     value.button.return_value = False
-                    value.slider.side_effect = lambda label, *args, **kwargs: (
-                        float(INSTANCE["slip_probability"]) if "Slip" in label
-                        else int(INSTANCE["adversary_search_depth"]))
+                    value.slider.side_effect = lambda label, *args, **kwargs: {
+                        "Rival search depth": int(INSTANCE["adversary_search_depth"]),
+                        "Fog radius": int(INSTANCE.get("fog_radius_assumption", 4)),
+                        "Slip probability": float(INSTANCE["slip_probability"]),
+                        "Simulation speed (ticks per second)": 3,
+                    }[label]
                 return values
             fake_st.columns.side_effect = columns
-            fake_st.expander.return_value.__enter__.return_value = MagicMock()
             fake_st.checkbox.side_effect = [True, True, True]
-            fake_st.selectbox.side_effect = ["chaser", "A*"]
-            fake_st.radio.side_effect = ["Official Instance", "Alpha-Beta"]
-            fake_st.slider.return_value = int(INSTANCE.get("fog_radius_assumption", 4))
-            fake_st.button.return_value = False
-            fake_st.session_state.setdefault.return_value = {
-                "agent": ctx.start, "rival": ctx.rival, "delivered": set(), "replans": 3,
-                "path": [ctx.start], "planned_path": [ctx.start], "cost": 0.0,
-                "finished": False, "rng": __import__("random").Random(0), "last_runtime": 0.0123,
-            }
+            fake_st.selectbox.side_effect = ["A*", "chaser"]
+            fake_st.radio.return_value = "Official Instance"
+            fake_st.session_state = TestSessionState()
+            fake_st.fragment.side_effect = lambda **kwargs: lambda function: function
             mission_control(ctx)
-        self.assertIn("Rival Strategy Analysis", repr(fake_st.expander.call_args_list))
-        rendered = repr(fake_st.write.call_args_list)
-        self.assertIn(str(ctx.start), rendered)
-        self.assertIn(f"({int(ctx.rival[0])}, {int(ctx.rival[1])})", rendered)
-        self.assertIn("Alpha-Beta", repr(fake_st.caption.call_args_list))
-        self.assertIn("Last step", repr([column.metric.call_args_list
-                                         for column in rendered_columns]))
+        rendered_metrics = repr([column.metric.call_args_list for column in rendered_columns])
+        self.assertIn(str(ctx.start), rendered_metrics)
+        self.assertIn(f"({int(ctx.rival[0])}, {int(ctx.rival[1])})", rendered_metrics)
+        self.assertIn("Deliveries", rendered_metrics)
+        button_calls = repr([column.button.call_args_list for column in rendered_columns])
+        self.assertIn("Step", button_calls)
+        self.assertIn("Play", button_calls)
+        self.assertIn("mission_state", fake_st.session_state)
 
-    def test_mission_control_rival_analysis_shows_live_metrics_tree_and_csv_outcomes(self):
+    def test_rival_intelligence_renders_real_minimax_and_alpha_beta_analysis(self):
         ctx = build_context()
-        with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"), patch("ui.pages.draw"):
-            fake_st.session_state = {}
+        with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"):
             rendered_columns = []
+            fake_st.session_state = TestSessionState(
+                rival_snapshot={
+                    "grid": ctx.grid, "start": ctx.start, "stops": ctx.stops,
+                    "instance_id": INSTANCE_ID, "rival_start": ctx.rival,
+                    "one_way": False, "rival_type": "chaser",
+                    "depth_limit": 3, "slip": .11, "fog": False,
+                },
+                mission_state={"agent": ctx.start, "rival": ctx.rival,
+                               "previous_rival": None, "delivered": set(),
+                               "replans": 0})
+            fake_st.slider.side_effect = lambda label, *args, **kwargs: (
+                float(INSTANCE["slip_probability"]) if kwargs.get("key") == "mission_slip"
+                else kwargs.get("max_value", args[1] if len(args) > 1 else kwargs.get("value", 2)))
+            fake_st.selectbox.return_value = "chaser"
             def columns(count):
                 values = [MagicMock() for _ in range(count)]
                 rendered_columns.extend(values)
-                for column in values:
-                    column.button.return_value = False
-                    column.checkbox.return_value = True
-                    column.slider.side_effect = lambda label, *args, **kwargs: (
-                        float(INSTANCE["slip_probability"]) if "Slip" in label
-                        else int(INSTANCE["adversary_search_depth"]))
                 return values
             fake_st.columns.side_effect = columns
-            fake_st.button.return_value = False
-            fake_st.radio.side_effect = ["Official Instance", "Alpha-Beta"]
-            fake_st.selectbox.side_effect = ["chaser", "A*"]
-            fake_st.slider.return_value = int(INSTANCE.get("fog_radius_assumption", 4))
-            fake_st.expander.return_value.__enter__.return_value = MagicMock()
-            mission_control(ctx)
-        rendered_text = repr(fake_st.write.call_args_list)
-        self.assertIn("previous_rival_position", rendered_text)
-        self.assertIn("chosen_next_position", rendered_text)
-        all_calls = repr([column.metric.call_args_list for column in rendered_columns])
-        self.assertIn("Nodes explored", all_calls)
+            rival_intelligence(ctx)
+        fake_st.tabs.assert_not_called()
+        headings = repr(fake_st.subheader.call_args_list)
+        self.assertIn("Minimax", headings)
+        self.assertIn("Alpha-Beta", headings)
+        metrics = repr([column.metric.call_args_list for column in rendered_columns])
+        self.assertIn("Nodes explored", metrics)
+        self.assertIn("Nodes pruned", metrics)
+        self.assertIn("Execution", metrics)
+        self.assertGreaterEqual(fake_st.line_chart.call_count, 2)
+        node_chart = fake_st.line_chart.call_args_list[0].args[0]
+        self.assertEqual(set(node_chart[0]) >= {"depth", "Minimax", "Alpha-Beta"}, True)
+        self.assertTrue(any(row["Minimax"] != row["Alpha-Beta"] for row in node_chart))
+        headings = repr(fake_st.markdown.call_args_list)
+        self.assertIn("Selected optimal decision path", headings)
         svg_calls = [call for call in fake_st.markdown.call_args_list
                      if "<svg" in str(call.args[0])]
-        self.assertTrue(svg_calls)
+        self.assertEqual(len(svg_calls), 2)
         self.assertIn("MAX", str(svg_calls[0].args[0]))
         self.assertIn("MIN", str(svg_calls[0].args[0]))
-        dataframes = repr(fake_st.dataframe.call_args_list)
-        self.assertIn("95% CI low", dataframes)
+        self.assertIn("alpha=", str(svg_calls[1].args[0]))
 
-    def test_mission_step_run_and_reset_buttons_keep_distinct_behaviors(self):
+    def test_mission_play_step_and_reset_keep_distinct_behaviors(self):
         ctx = build_context()
 
         def no_route(problem):
             return SimpleNamespace(found=False, nodes_expanded=0,
-                                   runtime_seconds=0.001, cost=float("inf"), path=[])
+                                   runtime_seconds=0.001, cost=float("inf"), path=[],
+                                   algorithm="A*")
 
         planners = dict(__import__("ui.backend", fromlist=["PLANNERS"]).PLANNERS)
         planners["A*"] = no_route
-        for clicked in ("Step", "Run mission", "Reset"):
+        for clicked in ("Step", "Play", "Reset"):
             with self.subTest(button=clicked), \
                     patch("ui.pages.st") as fake_st, patch("ui.pages.hero"), \
-                    patch("ui.pages.draw"), patch("ui.pages.PLANNERS", planners):
-                call_number = 0
+                    patch("ui.pages.draw"), patch("ui.mission.PLANNERS", planners):
                 def columns(count):
-                    nonlocal call_number
-                    call_number += 1
                     values = [MagicMock() for _ in range(count)]
                     for column in values:
                         column.button.side_effect = lambda label, **kwargs: label == clicked
                         column.checkbox.side_effect = lambda label, value=False, **kwargs: value
-                        column.slider.side_effect = lambda label, *args, **kwargs: (
-                            0.0 if "Slip" in label else int(INSTANCE["adversary_search_depth"]))
+                        column.selectbox.side_effect = lambda label, *args, **kwargs: (
+                            "A*" if label == "Planner" else "chaser")
+                        column.slider.side_effect = lambda label, *args, **kwargs: {
+                            "Rival search depth": int(INSTANCE["adversary_search_depth"]),
+                            "Fog radius": int(INSTANCE.get("fog_radius_assumption", 4)),
+                            "Slip probability": 0.0,
+                            "Simulation speed (ticks per second)": 3,
+                        }[label]
                     return values
                 fake_st.columns.side_effect = columns
                 fake_st.session_state = TestSessionState()
-                fake_st.radio.side_effect = ["Official Instance", "Alpha-Beta"]
-                fake_st.selectbox.side_effect = ["chaser", "A*"]
-                fake_st.slider.return_value = int(INSTANCE.get("fog_radius_assumption", 4))
-                fake_st.expander.return_value.__enter__.return_value = MagicMock()
+                fake_st.radio.return_value = "Official Instance"
+                fake_st.selectbox.side_effect = ["A*", "chaser"]
+                fake_st.fragment.side_effect = lambda **kwargs: lambda function: function
                 mission_control(ctx)
                 mission_state = fake_st.session_state["mission_state"]
                 if clicked == "Reset":
                     self.assertEqual(mission_state["agent"], ctx.start)
                     self.assertIsNone(mission_state["last_search"])
-                else:
+                elif clicked == "Step":
                     self.assertFalse(mission_state["last_search"]["found"])
-                    self.assertTrue(mission_state["finished"])
+                    self.assertEqual(mission_state["status"], "Failed")
+                else:
+                    self.assertTrue(mission_state["running"])
+                    self.assertIsNone(mission_state["last_search"])
+
+    def test_pause_stops_the_tick_loop(self):
+        ctx = build_context()
+        selected = {"button": "Play"}
+        with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"), \
+                patch("ui.pages.draw"):
+            def columns(count):
+                values = [MagicMock() for _ in range(count)]
+                for column in values:
+                    column.button.side_effect = lambda label, **kwargs: label == selected["button"]
+                    column.checkbox.side_effect = lambda label, value=False, **kwargs: value
+                    column.selectbox.side_effect = lambda label, *args, **kwargs: (
+                        "A*" if label == "Planner" else "chaser")
+                    column.slider.side_effect = lambda label, *args, **kwargs: {
+                        "Rival search depth": int(INSTANCE["adversary_search_depth"]),
+                        "Fog radius": int(INSTANCE.get("fog_radius_assumption", 4)),
+                        "Slip probability": 0.0,
+                        "Simulation speed (ticks per second)": 3,
+                    }[label]
+                return values
+            fake_st.columns.side_effect = columns
+            fake_st.session_state = TestSessionState()
+            fake_st.radio.return_value = "Official Instance"
+            fake_st.fragment.side_effect = lambda **kwargs: lambda function: function
+            mission_control(ctx)
+            self.assertTrue(fake_st.session_state["running"])
+            tick_before_pause = fake_st.session_state["mission_state"]["tick"]
+            selected["button"] = "Pause"
+            mission_control(ctx)
+            self.assertFalse(fake_st.session_state["running"])
+            self.assertEqual(fake_st.session_state["mission_state"]["tick"], tick_before_pause)
+
+    def test_mission_step_uses_part_c_rival_search(self):
+        grid = np.zeros((6, 6), dtype=int)
+        mission_data = {"twists": [], "adversary_search_depth": 2,
+                        "slip_probability": 0.0, "fog_radius_assumption": 1,
+                        "adversary": "chaser"}
+        fake_mission = (grid, (0, 0), [(0, 2)], "ui-step-test", mission_data)
+        with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"), \
+                patch("ui.pages.draw"), patch("ui.pages.official_mission",
+                                               return_value=fake_mission), \
+                patch("part_c.game.rival_alpha_beta", wraps=rival_alpha_beta) as rival_search:
+            fake_st.session_state = TestSessionState()
+            fake_st.radio.return_value = "Official Instance"
+            fake_st.selectbox.side_effect = ["A*", "chaser"]
+            def make_columns(count):
+                values = [MagicMock() for _ in range(count)]
+                for column in values:
+                    column.button.side_effect = lambda label, **kwargs: label == "Step"
+                    column.checkbox.side_effect = lambda label, value=False, **kwargs: value
+                    column.selectbox.side_effect = lambda label, *args, **kwargs: (
+                        "A*" if label == "Planner" else "chaser")
+                    column.slider.side_effect = lambda label, *args, **kwargs: {
+                        "Rival search depth": 2,
+                        "Fog radius": 1,
+                        "Slip probability": 0.0,
+                        "Simulation speed (ticks per second)": 3,
+                    }[label]
+                return values
+            fake_st.columns.side_effect = make_columns
+            fake_st.fragment.side_effect = lambda **kwargs: lambda function: function
+            mission_control(build_context())
+        mission_state = fake_st.session_state["mission_state"]
+        self.assertEqual(len(mission_state["path"]), 2)
+        rival_search.assert_called_once()
+        self.assertEqual(rival_search.call_args.kwargs["depth"], 2)
 
 
     def test_analytics_reads_generated_research_and_reports_llm_attempts(self):
-        research = Path(__file__).resolve().parents[1] / "outputs" / "research"
         results = Path(__file__).resolve().parents[1] / "results"
         required = ("part_b_search_raw.csv", "part_c_rival_raw.csv", "part_c_games_raw.csv")
-        if not all((research / name).is_file() or (results / name).is_file() for name in required):
+        if not all((results / name).is_file() for name in required):
             self.skipTest("run python run_all.py to generate the experiment CSVs")
         with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"):
-            fake_st.tabs.return_value = [MagicMock(__enter__=lambda self: self, __exit__=lambda *args: False)
-                                         for _ in range(5)]
             fake_st.columns.side_effect = lambda count: [MagicMock(__enter__=lambda self: self,
                                                                     __exit__=lambda *args: False)
                                                           for _ in range(count)]
-            fake_st.selectbox.side_effect = lambda label, options, **kwargs: options[0]
+            view = ["Overall"]
+            fake_st.selectbox.side_effect = lambda label, options, **kwargs: (
+                view[0] if label == "Research area" else options[0])
             fake_st.multiselect.side_effect = lambda label, options, default=None, **kwargs: default
-            analytics(build_context())
-        self.assertGreaterEqual(fake_st.bar_chart.call_count, 10)
-        self.assertGreaterEqual(fake_st.line_chart.call_count, 2)
-        figures = [call.args[0] for call in fake_st.markdown.call_args_list
-                   if "analytics-figure" in str(call.args[0])]
-        self.assertEqual(len(figures), 8)
-        self.assertIn('viewBox="0 0 1080 620"', figures[0])
-        self.assertIn('style="display:block;width:100%;height:auto"', figures[0])
-        displayed_tables = repr(fake_st.dataframe.call_args_list)
-        self.assertIn("A*_default_heuristic", displayed_tables)
-        displayed_summary = repr(fake_st.write.call_args_list)
-        self.assertIn("requests", displayed_summary)
-        self.assertIn("validation", repr(fake_st.selectbox.call_args_list))
-        self.assertEqual(fake_st.download_button.call_count, 1)
-        headings = repr(fake_st.subheader.call_args_list)
-        for expected in ("Generated terrain distribution", "Six search algorithms",
-                         "Minimax and Alpha-Beta", "Gemini versus direct planner"):
-            self.assertIn(expected, headings)
+            for area in ("Overall", "World", "Search", "Rival", "LLM dispatcher"):
+                view[0] = area
+                analytics(build_context())
+            fake_st.tabs.assert_not_called()
+            figures = [call.args[0] for call in fake_st.markdown.call_args_list
+                       if "analytics-figure" in str(call.args[0])]
+            self.assertEqual(len(figures), 1)
+            self.assertIn('viewBox="0 0 1080 620"', figures[0])
+            self.assertIn('style="display:block;width:100%;height:auto"', figures[0])
+            displayed_tables = repr(fake_st.dataframe.call_args_list)
+            self.assertIn("A*_default_heuristic", displayed_tables)
+            self.assertIn("validation", repr(fake_st.selectbox.call_args_list))
+            self.assertGreaterEqual(fake_st.download_button.call_count, 1)
+            headings = repr(fake_st.subheader.call_args_list)
+            for expected in ("Generated terrain distribution", "Six search algorithms",
+                             "Minimax and Alpha-Beta", "Gemini versus direct planner"):
+                self.assertIn(expected, headings)
+
+    def test_world_model_and_route_planning_render_without_experiment_controls(self):
+        ctx = build_context()
+        with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"), patch("ui.pages.draw"):
+            fake_st.session_state = TestSessionState()
+            fake_st.columns.side_effect = lambda count: [MagicMock(__enter__=lambda self: self,
+                                                                     __exit__=lambda *args: False)
+                                                           for _ in range(count)]
+            fake_st.checkbox.return_value = True
+            fake_st.slider.return_value = int(INSTANCE.get("fog_radius_assumption", 4))
+            world_model(ctx)
+            self.assertNotIn("Minimax", repr(fake_st.subheader.call_args_list))
+            self.assertTrue(any("PEAS" in str(call) for call in fake_st.subheader.call_args_list))
+            fake_st.reset_mock()
+            fake_st.session_state = TestSessionState()
+            fake_st.selectbox.return_value = "A*"
+            fake_st.button.return_value = False
+            route_planning(ctx)
+            self.assertIn("Search algorithm", repr(fake_st.selectbox.call_args_list))
+            self.assertNotIn("Rival behaviour", repr(fake_st.selectbox.call_args_list))
+
+    def test_route_planning_button_runs_selected_planner_on_active_problem(self):
+        ctx = build_context()
+        calls = []
+        def planner(problem):
+            calls.append(problem)
+            return SimpleNamespace(found=True, cost=3.0, nodes_expanded=4,
+                                   runtime_seconds=.002, path=[problem.start])
+        with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"), \
+                patch("ui.pages.draw"), patch("ui.pages.PLANNERS", {"A*": planner}):
+            fake_st.session_state = TestSessionState(route_planner="A*",
+                                                      mission_oneway=False,
+                                                      mission_fog=False,
+                                                      mission_deadlines=True)
+            fake_st.selectbox.return_value = "A*"
+            fake_st.button.return_value = True
+            fake_st.columns.side_effect = lambda count: [MagicMock() for _ in range(count)]
+            route_planning(ctx)
+            self.assertTrue(fake_st.session_state["route_planning_result"]["found"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].start, ctx.start)
+        self.assertEqual(calls[0].stops, tuple(ctx.stops))
 
     def test_assistant_command_and_submit_control_are_visible(self):
         fake_interface = MagicMock()

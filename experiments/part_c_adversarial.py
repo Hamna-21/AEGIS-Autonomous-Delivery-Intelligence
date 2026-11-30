@@ -14,7 +14,7 @@ from part_c.game import (DEFAULT_WEIGHTS, ReducedDeliveryGame, alpha_beta,
 from world.grid import TERRAIN_NAMES
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "part_c" / "results"
+OUT = ROOT / "results" / "part_c"
 SEED_BASE = int(hashlib.sha256("|".join(sorted(CMS_IDS)).encode()).hexdigest()[:12], 16)
 DEPTH_LIMIT = int(INSTANCE["adversary_search_depth"])
 GAMES = 30

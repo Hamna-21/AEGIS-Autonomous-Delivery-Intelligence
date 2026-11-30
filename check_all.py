@@ -13,7 +13,6 @@ from world.transitions import legal_neighbors
 
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
-OUTPUTS = ROOT / "outputs"
 SOURCE = [p for p in ROOT.rglob("*.py") if ".git" not in p.parts and p.name != "check_all.py"]
 
 
@@ -49,7 +48,7 @@ def main():
     checks.append(result(len(MEMBERS) in {3, 4}, f"member count is {len(MEMBERS)}"))
     checks.append(result(INSTANCE_ID and GROUP_STAMP, "instance loaded through make_instance with stamp"))
 
-    output_files = files_under("results", "outputs")
+    output_files = files_under("results")
     missing_identity = [str(p.relative_to(ROOT)) for p in output_files
                         if p.suffix not in {".pyc"} and (GROUP_STAMP not in p.read_text(errors="ignore") or INSTANCE_ID not in p.read_text(errors="ignore"))]
     checks.append(result(not missing_identity, "stamp and instance_id are present in every result and output file" if not missing_identity else f"identity missing from {missing_identity[:5]}"))

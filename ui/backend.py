@@ -150,16 +150,20 @@ def generated_scenario(seed):
 
 def make_problem(grid, start, stops, flood_enabled=False, flooded=(), one_way=False,
                  fog_enabled=None, fog_radius=None, instance_id=None,
-                 allowed_edges=None):
+                 allowed_edges=None, deadlines=None, elapsed_cost=0.0):
     edges = (allowed_edges if allowed_edges is not None else
              make_edges(grid, instance_id, start, stops) if one_way else None)
+    minimum_cost = min(float(value) for value in INSTANCE["terrain_cost"].values())
+    deadline_values = (deadlines if deadlines is not None else
+                       [INSTANCE["adversary_search_depth"] * 4 * minimum_cost
+                        for _ in stops])
     return DeliveryProblem(grid, tuple(start), [tuple(x) for x in stops], INSTANCE["terrain_cost"],
                            allowed_edges=edges,
                            fog_enabled=("fog_partial_observability" in INSTANCE["twists"]
                                         if fog_enabled is None else bool(fog_enabled)),
                            fog_radius=int(INSTANCE.get("fog_radius_assumption", 4)
                                           if fog_radius is None else fog_radius),
-                           deadlines=[INSTANCE["adversary_search_depth"] * 4 for _ in stops])
+                           deadlines=deadline_values, elapsed_cost=elapsed_cost)
 
 
 def run_search(problem, label):

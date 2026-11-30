@@ -258,7 +258,7 @@ def _search(game, root, depth, pruning, ordering, root_actor="agent", capture_tr
                 child_id = len(stats.tree) if capture_tree else None
                 score = value(child, remaining - 1, False, alpha, beta,
                               node_id, move_name)
-                if score > best or best_child_id is None:
+                if score > best:
                     best, best_child_id = score, child_id
                 if pruning:
                     alpha = max(alpha, best)
@@ -285,7 +285,7 @@ def _search(game, root, depth, pruning, ordering, root_actor="agent", capture_tr
             child_id = len(stats.tree) if capture_tree else None
             score = value(child, remaining - 1, True, alpha, beta,
                           node_id, move_name)
-            if score < best or best_child_id is None:
+            if score < best:
                 best, best_child_id = score, child_id
             if pruning:
                 beta = min(beta, best)

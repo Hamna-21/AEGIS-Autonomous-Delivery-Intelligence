@@ -40,7 +40,7 @@ selected tool, not log events.
 
 ## Traces and agent cycle
 
-`outputs/research/trace_1.txt` and `trace_2.txt` are written only when two
+`results/trace_1.txt` and `trace_2.txt` are written only when two
 actual Gemini requests produce tool calls and observations. A trace contains
 the request, selected tool, arguments, and observed result. It stores a brief
 decision summary, not private model reasoning. If Gemini cannot answer, no
@@ -54,7 +54,7 @@ LLM trace is manufactured.
 
 ## Experiments and files
 
-Run `python run_all.py`. It writes `outputs/research/part_d_llm_raw.csv`,
+Run `python run_all.py`. It writes `results/part_d_llm_raw.csv`,
 `part_d_events.jsonl`, traces only for completed real model runs, and a
 dispatcher figure that marks unavailable data explicitly. Successful
 responses are cached by model, request text, and validation setting. Cached

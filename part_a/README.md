@@ -54,8 +54,8 @@ the complete output arrays for equality before reporting benchmark results.
 implementation with `time.perf_counter`. It calculates the median time per
 call and speed-up as Python-loop time divided by NumPy time. These are measured
 values, not constants. Results are written to
-`part_a/results/cost_map_benchmark.csv`; a comparison SVG is written to
-`part_a/results/cost_map_benchmark.svg`. Both identify the instance and group.
+`results/part_a/cost_map_benchmark.csv`; a comparison SVG is written to
+`results/part_a/cost_map_benchmark.svg`. Both identify the instance and group.
 Benchmark timings vary by computer and load.
 
 ## A4. PEAS
@@ -144,7 +144,7 @@ python -m unittest tests.test_part_a -v
 ```
 
 The command `python -m part_a.run` writes a JSON world summary, raw benchmark
-CSV, and measured SVG comparison under `part_a/results/`. These files are
+CSV, and measured SVG comparison under `results/part_a/`. These files are
 generated from the current instance and benchmark run.
 
 ### Implementation map

@@ -37,6 +37,25 @@ class PartCTests(unittest.TestCase):
                          sum(node["kind"] == "pruned" for node in decision.stats.tree))
         self.assertGreaterEqual(decision.runtime_seconds, 0.0)
 
+    def test_rival_trace_is_from_real_search_and_marks_the_selected_path(self):
+        decision = rival_alpha_beta(self.game, self.game.start_state,
+                                    depth=4, trace=True)
+        nodes = {node["id"]: node for node in decision.stats.tree}
+        self.assertEqual(nodes[0]["actor"], "MIN")
+        self.assertTrue(decision.stats.selected_path)
+        self.assertEqual(decision.stats.selected_path[0], 0)
+        self.assertTrue(all(nodes[node_id]["principal"]
+                            for node_id in decision.stats.selected_path))
+        self.assertEqual(nodes[nodes[0]["best_child"]]["action"], decision.move)
+        for parent_id, child_id in zip(decision.stats.selected_path,
+                                       decision.stats.selected_path[1:]):
+            self.assertEqual(nodes[child_id]["parent"], parent_id)
+        self.assertTrue(any(node["kind"] == "leaf" and node["score"] is not None
+                            for node in decision.stats.tree))
+        pruned = [node for node in decision.stats.tree if node["kind"] == "pruned"]
+        self.assertTrue(pruned)
+        self.assertTrue(all("alpha" in node and "beta" in node for node in pruned))
+
     def test_evaluation_has_rival_features_and_svg_visualization(self):
         decision = alpha_beta(self.game, depth=3)
         self.assertNotEqual(self.game.evaluation(self.game.start_state), 0)

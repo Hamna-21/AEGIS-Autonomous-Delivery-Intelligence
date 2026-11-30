@@ -15,7 +15,7 @@ from world.grid import BLOCKED, TERRAIN_NAMES, build_cost_map_loop, build_cost_m
 from world.transitions import is_passable
 
 ROOT = Path(__file__).resolve().parent
-RESULTS = ROOT / "part_a" / "results"
+RESULTS = ROOT / "results" / "part_a"
 
 
 def verify_instance():
@@ -164,7 +164,7 @@ def print_formalisation(summary, speedup):
     print("Model-based agents track a changing world estimate; goal-based agents plan toward delivery predicates; utility-based agents rank routes by cost and risk; learning agents improve from experience, which AEGIS does not implement.")
     print("AEGIS uses a model-based, goal-based planner with cost-based utility, plus a model-based adversarial search for the chaser.")
     print("A9 Testing and Evidence")
-    print("Run python -m unittest tests.test_part_a -v. Genuine timing samples and the world summary are saved under part_a/results.")
+    print("Run python -m unittest tests.test_part_a -v. Genuine timing samples and the world summary are saved under results/part_a.")
 
 
 def main():

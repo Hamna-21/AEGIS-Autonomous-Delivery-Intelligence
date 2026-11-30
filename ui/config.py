@@ -5,7 +5,14 @@ from pathlib import Path
 from config import INSTANCE_ID
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = ["Mission Control", "Part D: LLM Dispatcher", "Analytics"]
+PAGES = [
+    "A · World Model",
+    "B · Route Planning",
+    "C · Rival Intelligence",
+    "D · LLM Dispatcher",
+    "E · Integration & Mission Control",
+    "Analytics",
+]
 
 
 @dataclass(frozen=True)

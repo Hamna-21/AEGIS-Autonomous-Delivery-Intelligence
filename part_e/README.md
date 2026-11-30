@@ -2,40 +2,36 @@
 
 ## Streamlit application
 
-Run the existing interface with `python -m streamlit run app.py`. Mission
-Control renders the generated grid, the planned route, delivery stops, agent,
-and rival. The rival's initial cell is derived from the current instance by
-selecting the free cell farthest from the agent start by Manhattan distance,
-with row and column order resolving ties.
+Run the interface with `python -m streamlit run app.py`. The navigation has one
+destination for each OEL area and one central Analytics destination:
 
-The sidebar has three destinations: Mission Control, Part D: LLM Dispatcher,
-and Analytics. Mission Control contains the official, custom, and seeded
-scenario modes. Part A world settings, Part B's six route planners, and Part C
-Minimax and Alpha-Beta analysis are controlled in this single simulation
-interface. Fog radius, slip probability, one-way streets, deadlines, rival
-type, rival depth, and rival search engine are shared by route planning and
-simulation. `Step`, `Run mission`, and `Reset` each perform a distinct action.
-An unexpected move updates the current position and the next step replans from
-there. The group stamp appears once at the bottom of every screen.
+| Navigation | Content and controls |
+| --- | --- |
+| A · World Model | Live generated grid, terrain cost table, PEAS, environment classification, fog and directed-street demonstrations. Shared world controls live here. |
+| B · Route Planning | Six from-scratch search algorithms, live route selection and result metrics, plus the custom heuristic explanation. |
+| C · Rival Intelligence | Rival strategy and slip controls, separate Minimax and Alpha-Beta search output, captured game trees, evaluation features, and live same-state comparison. |
+| D · LLM Dispatcher | Natural-language command execution, actual tool observations, validation status and Sense-Reason-Act trace. Missing live Gemini access is reported directly. |
+| E · Integration & Mission Control | Official, custom and seeded scenarios; grid, route, agent and rival; Step, Run and Reset; delivery progress. It reads world, planner and rival settings from A, B and C. |
+| Analytics | Saved experiment graphs, numerical comparisons, confidence intervals, failure data and CSV downloads. One selector switches research areas and a second selector shows one generated figure at a time. |
 
-Analytics remains separate from live simulation and has Overview, Part A world,
-Part B search, Part C rival, and Part D dispatcher views. CSV downloads and the
-generated summary table are in a compact Analytics expander. It reads generated
-CSV and JSON results from
-`outputs/research/` and `results/part_a`, `results/part_b`, and
-`results/part_c`. Missing data is labelled instead of replaced with sample
-values. The Overview tab displays all eight generated research figures.
+Mission Control does not repeat planner, twist, rival, or slip controls. A
+changed shared setting changes the mission signature and resets the simulation
+before the next action. Its rival uses the existing deterministic Alpha-Beta
+search internally to preserve the simulator. Search-tree controls and Minimax
+versus Alpha-Beta analysis are shown only in Rival Intelligence. The tree comes
+from the actual search trace and supports horizontal scrolling and width
+adjustment. The group stamp is visible in the application shell on every page.
 
-Standalone Algorithm Laboratory, Rival Intelligence, and Environment
-Laboratory screens were removed because their controls duplicated Mission
-Control. Reports downloads were moved into Analytics. Static architecture is
-documented in the root README. Settings toggles were removed because they did
-not affect application behavior.
+Analytics reads generated CSV and JSON from `results/`, including its
+`part_a/`, `part_b/`, and `part_c/` subfolders. Missing data is
+labelled and is never replaced with sample values. The single-figure selector
+keeps the graphs readable on laptop screens. The download section remains
+available in Analytics.
 
 ## Reproducible experiments
 
-Run `python run_all.py` to regenerate the files in `outputs/research/` and
-their copies in `results/`. It clears old generated research files first while
+Run `python run_all.py` to regenerate files in `results/`. It clears old
+generated research files first while
 leaving the LLM response cache intact. Scenario seeds are derived from the
 CMS IDs. Each of the five route configurations has 30 generated runs, with all
 six search algorithms measured on the same scenario. To keep the real-grid
@@ -65,12 +61,16 @@ and figure includes the team stamp and instance ID.
 | 7 | `graph7_ablation_cost.svg` | Solution costs for the ablation variants |
 | 8 | `graph8_dispatch_success_ci.svg` | Real Gemini success intervals or an explicit unavailable status |
 
+In the UI, generated figures are available from a figure selector in Analytics.
+The area selector displays one research view at a time instead of rendering
+all eight large figures in one long column.
+
 When credentials or quota prevent live Gemini evaluation, Part D results are
 marked unavailable. Figure 8 then reports the status without invented values.
 The rest of the experiment pipeline still runs.
 
-The final `python run_all.py` run also regenerated the detailed Part A, B, and
-C result folders and copied them into `results/part_a`, `results/part_b`, and
+The final `python run_all.py` run also regenerated detailed Part A, B, and
+C results directly in `results/part_a`, `results/part_b`, and
 `results/part_c`. The separate Part C tuning graph is
 `results/part_c/weight_tuning.svg`.
 

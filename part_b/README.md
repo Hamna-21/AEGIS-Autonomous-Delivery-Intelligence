@@ -135,7 +135,7 @@ share that edge set. Every online move is checked against the real generated
 grid. The route view labels the generated start, stops, rival, and selected
 route.
 
-`part_b/results/` contains generated raw CSV files for algorithm comparisons,
+`results/part_b/` contains generated raw CSV files for algorithm comparisons,
 heuristic comparisons, the inadmissible cost gap, and IDS versus A* memory. It
 also contains a JSON consistency audit, online fog-replanning result, a route
 SVG, and a heuristic comparison SVG. Each result contains the group stamp and
@@ -143,7 +143,7 @@ instance ID where applicable.
 
 ## Measured results from the current generated run
 
-These values are read from the CSV files under `part_b/results/`. Runtime is
+These values are read from the CSV files under `results/part_b/`. Runtime is
 machine-dependent. The first table is a common one-stop, 38 by 38 generated
 grid benchmark with shared directed street rules. All six found cost 27 in
 this particular case. These results do not imply equal performance on other
@@ -189,6 +189,6 @@ expanded 244 nodes while A* expanded 30. The generated graphics are
 `planned_route.svg` and `heuristic_comparison.svg`; the numeric source tables
 are the CSV files beside them.
 
-![Planned route on the generated AEGIS grid](results/planned_route.svg)
+![Planned route on the generated AEGIS grid](../results/part_b/planned_route.svg)
 
-![Measured heuristic comparison](results/heuristic_comparison.svg)
+![Measured heuristic comparison](../results/part_b/heuristic_comparison.svg)

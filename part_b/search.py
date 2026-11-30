@@ -1,8 +1,7 @@
 """From-scratch multi-delivery search algorithms for AEGIS Part B.
 
-The search state is (position, delivered stops, time, flooded cells).  Time and
-flooded cells are deliberately part of the state because the legal terrain and
-therefore the action cost can change during a route.
+The state stores position, delivered stops, dynamic time and flood state,
+accumulated deadline cost, and the cells revealed by fog.
 """
 from __future__ import annotations
 
@@ -17,9 +16,9 @@ import numpy as np
 from world.flood import advance_flood
 from world.grid import TERRAIN_NAMES
 from world.transitions import DELTAS, legal_neighbors
-from world.fog import visible_mask
 
 Cell = tuple[int, int]
+DEFAULT_LATE_PENALTY = 10.0
 
 
 @dataclass(frozen=True)
@@ -29,6 +28,7 @@ class SearchState:
     time: int
     flooded: frozenset[Cell]
     known_cells: frozenset[Cell] = frozenset()
+    elapsed_cost: float = 0.0
 
 
 @dataclass
@@ -48,8 +48,9 @@ class DeliveryProblem:
     def __init__(self, grid, start, delivery_stops, terrain_cost,
                  allowed_edges=None, flooded_cells=(), flood_interval=5,
                  flood_enabled=False, fog_enabled=False, fog_radius=4,
-                 deadlines=None, late_penalty=10.0,
-                 heuristic_variant="custom", heuristic_weight=1.5):
+                 deadlines=None, late_penalty=DEFAULT_LATE_PENALTY,
+                 heuristic_variant="custom", heuristic_weight=1.5,
+                 elapsed_cost=0.0):
         self.grid = np.asarray(grid, dtype=int)
         self.start = tuple(start)
         self.stops = tuple(tuple(x) for x in delivery_stops)
@@ -69,6 +70,9 @@ class DeliveryProblem:
             raise ValueError("late penalty must be non-negative")
         self.heuristic_variant = heuristic_variant
         self.heuristic_weight = float(heuristic_weight)
+        self.initial_elapsed_cost = float(elapsed_cost)
+        self._visibility_cache = {}
+        self._heuristic_cache = {}
         if heuristic_variant not in {"custom", "scaled_manhattan", "farthest"}:
             raise ValueError("unknown heuristic variant")
         if self.heuristic_weight < 1:
@@ -87,8 +91,20 @@ class DeliveryProblem:
     def initial_state(self):
         delivered = frozenset(i for i, cell in enumerate(self.stops)
                               if cell == self.start)
-        known = frozenset(map(tuple, np.argwhere(visible_mask(self.grid.shape, self.start, self.fog_radius)))) if self.fog_enabled else frozenset()
-        return SearchState(self.start, delivered, 0, self.initial_flooded, known)
+        known = self._known_at(self.start) if self.fog_enabled else frozenset()
+        return SearchState(self.start, delivered, 0, self.initial_flooded, known,
+                           self.initial_elapsed_cost)
+
+    def _known_at(self, position):
+        position = tuple(position)
+        if position not in self._visibility_cache:
+            self._visibility_cache[position] = frozenset(
+                (r, c)
+                for r in range(max(0, position[0] - self.fog_radius),
+                               min(self.grid.shape[0], position[0] + self.fog_radius + 1))
+                for c in range(max(0, position[1] - self.fog_radius),
+                               min(self.grid.shape[1], position[1] + self.fog_radius + 1)))
+        return self._visibility_cache[position]
 
     def is_goal(self, state):
         return len(state.delivered) == len(self.stops)
@@ -99,9 +115,16 @@ class DeliveryProblem:
 
     def state_key(self, state):
         """Collapse time in static worlds while retaining all twist state."""
-        time = state.time if self.time_dependent else None
-        return (state.position, state.delivered, time, state.flooded,
-                state.known_cells)
+        elapsed_cost = state.elapsed_cost if self.deadlines else None
+        dynamic_time = state.time if self.flood_enabled else None
+        return (state.position, state.delivered, dynamic_time, state.flooded,
+                state.known_cells, elapsed_cost)
+
+    def deadline_dominance_key(self, state):
+        """States at the same world state can be compared by arrival time and cost."""
+        return (state.position, state.delivered,
+                state.time if self.flood_enabled else None,
+                state.flooded, state.known_cells)
 
     def successors(self, state):
         if self.fog_enabled:
@@ -132,40 +155,50 @@ class DeliveryProblem:
             delivered = set(state.delivered)
             was_known = (not self.fog_enabled) or nxt in state.known_cells
             if self.fog_enabled and not was_known:
-                delivery_cost = min(float(v) for v in self.terrain_cost.values())
+                movement_cost = min(float(v) for v in self.terrain_cost.values())
             else:
                 terrain = TERRAIN_NAMES[int(new_grid[nxt])]
-                delivery_cost = float(self.terrain_cost[terrain])
+                movement_cost = float(self.terrain_cost[terrain])
+            elapsed_cost = (state.elapsed_cost + movement_cost
+                            if self.deadlines else state.elapsed_cost)
+            transition_cost = movement_cost
             for i, stop in enumerate(self.stops):
                 if stop == nxt:
                     delivered.add(i)
-                    if i < len(self.deadlines) and new_time > self.deadlines[i]:
-                        delivery_cost += self.late_penalty
-            known = state.known_cells
-            if self.fog_enabled:
-                # The assigned fog rule models only the current sensor window.
-                # The simulator replans after every move, so prior windows do
-                # not need to be carried as a path-dependent memory map.
-                known = frozenset(map(tuple, np.argwhere(
-                    visible_mask(self.grid.shape, nxt, self.fog_radius))))
+                    if i < len(self.deadlines) and elapsed_cost > self.deadlines[i]:
+                        transition_cost += self.late_penalty
+            state_elapsed_cost = elapsed_cost if self.deadlines else 0.0
+            if self.deadlines:
+                state_elapsed_cost = min(elapsed_cost, max(self.deadlines) + 1)
+            # The simulator replans after each real move, so each hypothetical
+            # state uses only what its radius sensor would see at that position.
+            known = (self._known_at(nxt) if self.fog_enabled else state.known_cells)
             yield SearchState(nxt, frozenset(delivered), new_time,
-                              frozenset(new_flooded), frozenset(known)), delivery_cost
+                              frozenset(new_flooded), frozenset(known), state_elapsed_cost), transition_cost
 
     def heuristic(self, state, inadmissible=False, variant=None):
+        mode = variant or self.heuristic_variant
+        cache_key = (state.position, state.delivered, mode, bool(inadmissible))
+        if cache_key in self._heuristic_cache:
+            return self._heuristic_cache[cache_key]
         remaining = [self.stops[i] for i in range(len(self.stops))
                      if i not in state.delivered]
         if not remaining:
+            self._heuristic_cache[cache_key] = 0.0
             return 0.0
         unit = min(float(v) for v in self.terrain_cost.values())
-        mode = variant or self.heuristic_variant
         if mode == "scaled_manhattan":
             distance = min(abs(state.position[0] - stop[0]) +
                            abs(state.position[1] - stop[1]) for stop in remaining)
-            return float(distance * unit)
+            value = float(distance * unit)
+            self._heuristic_cache[cache_key] = value
+            return value
         if mode == "farthest":
             distance = max(abs(state.position[0] - stop[0]) +
                            abs(state.position[1] - stop[1]) for stop in remaining)
-            return float(distance * unit)
+            value = float(distance * unit)
+            self._heuristic_cache[cache_key] = value
+            return value
         # Minimum cost Hamiltonian completion in an obstacle-free Manhattan
         # relaxation.  It is a lower bound because every real move changes one
         # coordinate by one and all terrain costs are at least unit.
@@ -175,6 +208,7 @@ class DeliveryProblem:
         value = float(best * unit)
         if inadmissible:
             value *= self.heuristic_weight
+        self._heuristic_cache[cache_key] = value
         return value
 
 
@@ -211,21 +245,48 @@ def bfs(problem):
 
 def _best_first(problem, mode, inadmissible=False):
     started = perf_counter(); root = problem.initial_state(); serial = count()
-    heap = [(problem.heuristic(root, inadmissible) if mode == "greedy" else 0.0, next(serial), root)]
-    g = {problem.state_key(root): 0.0}; parent = {}; expanded = 0; peak = 1; closed = set()
+    root_key = problem.state_key(root)
+    heap = [(problem.heuristic(root, inadmissible) if mode == "greedy" else 0.0,
+             next(serial), 0.0, root)]
+    g = {root_key: 0.0}; parent = {}; expanded = 0; peak = 1; closed = set()
+    deadline_labels = ({problem.deadline_dominance_key(root):
+                        [(root.elapsed_cost, 0.0, root_key)]}
+                       if problem.deadlines else None)
+    dominated = set()
     while heap:
-        _, _, state = heappop(heap)
+        _, _, queued_g, state = heappop(heap)
         key = problem.state_key(state)
-        if key in closed: continue
+        if key in closed or key in dominated or queued_g != g.get(key): continue
         closed.add(key); expanded += 1
         if problem.is_goal(state): return _result("Greedy Best-First" if mode == "greedy" else "Uniform Cost Search" if mode == "ucs" else "A*", started, expanded, peak, len(closed) + len(heap), g[key], _reconstruct(parent, state), True)
         for nxt, step in problem.successors(state):
             next_key = problem.state_key(nxt)
             new_g = g[key] + step
-            if new_g < g.get(next_key, float("inf")):
-                g[next_key] = new_g; parent[nxt] = state
-                h = problem.heuristic(nxt, inadmissible) if mode in ("greedy", "astar") else 0
-                heappush(heap, (h if mode == "greedy" else new_g + h, next(serial), nxt))
+            if new_g >= g.get(next_key, float("inf")):
+                continue
+            if deadline_labels is not None:
+                # Earlier arrival with no greater cost dominates later labels;
+                # positive travel costs and non-negative penalties preserve this order.
+                base = problem.deadline_dominance_key(nxt)
+                labels = deadline_labels.setdefault(base, [])
+                elapsed = nxt.elapsed_cost
+                if any(old_time <= elapsed and old_cost <= new_g
+                       for old_time, old_cost, _ in labels):
+                    continue
+                retained = []
+                for old_time, old_cost, old_key in labels:
+                    if elapsed <= old_time and new_g <= old_cost:
+                        if old_key != next_key:
+                            dominated.add(old_key)
+                    else:
+                        retained.append((old_time, old_cost, old_key))
+                retained.append((elapsed, new_g, next_key))
+                deadline_labels[base] = retained
+                dominated.discard(next_key)
+            g[next_key] = new_g; parent[nxt] = state
+            h = problem.heuristic(nxt, inadmissible) if mode in ("greedy", "astar") else 0
+            heappush(heap, (h if mode == "greedy" else new_g + h,
+                            next(serial), new_g, nxt))
         peak = max(peak, len(heap))
     return _result("Greedy Best-First" if mode == "greedy" else "Uniform Cost Search" if mode == "ucs" else "A*", started, expanded, peak, len(closed) + len(heap), 0, None, False)
 

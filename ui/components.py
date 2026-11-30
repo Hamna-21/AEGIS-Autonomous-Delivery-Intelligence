@@ -1,6 +1,7 @@
 """Reusable visual components for the Streamlit frontend."""
 import html
 import streamlit as st
+from world.fog import visible_mask
 
 COLORS = {0: "#e8f2ee", 1: "#b8d8c8", 2: "#f0d9a7", 3: "#c8d8ed", -1: "#263b35"}
 
@@ -50,8 +51,6 @@ def inject_styles():
     [data-testid="stTextArea"] textarea:focus { border-color:#176345 !important;
       box-shadow:0 0 0 2px #17634526 !important; }
     [data-testid="stTextArea"] label, [data-testid="stSelectbox"] label { color:#263c33 !important; font-weight:650 !important; }
-    [data-testid="stTabs"] button[role="tab"] { color:#385448 !important; font-weight:650 !important; }
-    [data-testid="stTabs"] button[role="tab"][aria-selected="true"] { color:#176345 !important; border-bottom-color:#176345 !important; }
     [data-testid="stSlider"] label, [data-testid="stCheckbox"] label,
     [data-testid="stRadio"] label, [data-testid="stRadio"] p,
     [data-testid="stSelectbox"] label { color:#30483d !important; font-weight:600 !important; }
@@ -67,7 +66,6 @@ def inject_styles():
     [data-testid="stMetricValue"] { font-size:1.55rem !important; }
     [data-testid="stDataFrame"] { font-size:.74rem !important; }
     [data-testid="stSlider"] [data-testid="stTickBar"] { font-size:.68rem !important; }
-    [data-testid="stTabs"] button[role="tab"] { font-size:.78rem !important; padding:.35rem .55rem !important; }
     [data-testid="stExpander"] details > summary { display:flex !important; align-items:center !important;
       gap:.55rem !important; min-height:2.6rem !important; padding:.55rem .85rem !important;
       color:#24342f !important; font-family:Georgia,'Times New Roman',serif !important; }
@@ -84,9 +82,14 @@ def hero(eyebrow, title, copy):
     st.markdown(f'<div class="hero"><div class="eyebrow">{html.escape(eyebrow)}</div><div class="hero-title">{html.escape(title)}</div><div class="hero-copy">{html.escape(copy)}</div></div>', unsafe_allow_html=True)
 
 
-def draw(grid, start, rival, stops, path=(), flooded=(), fog=None):
+def draw(grid, start, rival, stops, path=(), flooded=(), fog=None,
+         executed_path=(), search_windows=(), allowed_edges=None):
+    path = [tuple(cell) for cell in path]
+    executed_path = [tuple(cell) for cell in executed_path]
+    stops = [tuple(cell) for cell in stops]
     rows, cols = grid.shape; size = max(12, min(28, 660 // max(rows, cols)))
     mid = lambda cell: (cell[1] * size + size // 2, cell[0] * size + size // 2)
+    known = visible_mask(grid.shape, start, fog) if fog is not None else None
     svg = [f'<svg class="grid-svg" viewBox="0 0 {cols * size} {rows * size}">']
     for r in range(rows):
         for c in range(cols):
@@ -94,9 +97,49 @@ def draw(grid, start, rival, stops, path=(), flooded=(), fog=None):
             if fog is not None and max(abs(r - start[0]), abs(c - start[1])) > fog: color = "#0a120e"
             if (r, c) in flooded: color = "#1d6fa5"
             svg.append(f'<rect x="{c * size}" y="{r * size}" width="{size - 1}" height="{size - 1}" fill="{color}"/>')
-    for a, b in zip(path, list(path)[1:]):
-        (x1, y1), (x2, y2) = mid(a), mid(b); svg.append(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#7dffb0" stroke-width="3"/>')
-    for cell, color in [(start, "#1769aa"), (rival, "#d97706")] + [(p, "#805ad5") for p in stops]:
+    for center, radius, color in search_windows:
+        top = max(0, int(center[0]) - int(radius))
+        left = max(0, int(center[1]) - int(radius))
+        bottom = min(rows - 1, int(center[0]) + int(radius))
+        right = min(cols - 1, int(center[1]) + int(radius))
+        width = max(0, (right - left + 1) * size - 3)
+        height = max(0, (bottom - top + 1) * size - 3)
+        svg.append(f'<rect x="{left * size + 1}" y="{top * size + 1}" width="{width}" height="{height}" fill="none" stroke="{color}" stroke-width="2.5" stroke-dasharray="7 4" pointer-events="none"/>')
+    if allowed_edges is not None:
+        edge_set = {(tuple(a), tuple(b)) for a, b in allowed_edges}
+        svg.append('<defs><marker id="street-arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5 Z" fill="#455d53"/></marker></defs>')
+        for source in sorted({a for a, _ in edge_set}):
+            directed = sorted(target for a, target in edge_set
+                              if a == source and (target, source) not in edge_set)
+            if not directed:
+                continue
+            target = directed[0]
+            (x1, y1), (x2, y2) = mid(source), mid(target)
+            svg.append(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#455d53" stroke-width="1.2" marker-end="url(#street-arrow)" pointer-events="none"/>')
+    for a, b in zip(executed_path, executed_path[1:]):
+        (x1, y1), (x2, y2) = mid(a), mid(b)
+        svg.append(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#176345" stroke-width="3.5" stroke-linecap="round"/>')
+    for a, b in zip(path, path[1:]):
+        (x1, y1), (x2, y2) = mid(a), mid(b)
+        provisional = known is not None and (not known[a] or not known[b])
+        color = "#c18416" if provisional else "#12a36c"
+        dash = ' stroke-dasharray="4 4"' if provisional else ""
+        svg.append(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{color}" stroke-width="3" stroke-linecap="round"{dash}/>')
+    for cell, color in [(start, "#1769aa"), (rival, "#d97706")]:
         x, y = mid(cell); svg.append(f'<circle cx="{x}" cy="{y}" r="{size * 0.25}" fill="{color}"/>')
+    visited_stops = list(dict.fromkeys(cell for cell in path if cell in stops))
+    delivery_order = visited_stops + [cell for cell in stops if cell not in visited_stops]
+    for number, cell in enumerate(delivery_order, start=1):
+        x, y = mid(cell)
+        radius = size * 0.43
+        font_size = max(8, min(12, size * 0.58))
+        svg.append(f'<circle cx="{x}" cy="{y}" r="{radius:.1f}" fill="#805ad5" stroke="#ffffff" stroke-width="1.6"/>')
+        svg.append(f'<text x="{x}" y="{y + font_size * 0.34:.1f}" text-anchor="middle" font-family="Georgia,serif" font-size="{font_size:.1f}" font-weight="700" fill="#ffffff">{number}</text>')
     svg.append("</svg>"); st.markdown("".join(svg), unsafe_allow_html=True)
-    st.caption("Blue: agent | orange: rival | purple: delivery stop | green: planned route")
+    if len(path) > 1 or len(executed_path) > 1:
+        legend = "Blue dot: current agent | orange dot: rival | numbered purple badges: delivery stops | solid green: traveled path | solid teal: planned through visible cells | dashed amber: provisional plan through fog."
+    else:
+        legend = "Blue dot: current agent | orange dot: rival | numbered purple badges: delivery destinations in configured order | teal line: planned path when available."
+    if allowed_edges is not None:
+        legend += " Small arrows show a one-way street direction."
+    st.caption(legend + " Coordinates are zero-based (row, column). Cell colors show terrain; dark cells are obstacles or hidden by fog.")

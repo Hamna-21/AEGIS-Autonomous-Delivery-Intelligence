@@ -61,6 +61,11 @@ def directed_edges_from_instance(grid, instance_id, start=None, stops=()):
                 digest = hashlib.sha256(seed + f":{row},{col}:{target[0]},{target[1]}".encode()).digest()
                 if digest[0] % 3 != 0:
                     edges.add((source, target))
+            # Avoid isolated passable cells so an agent or rival can take a legal turn.
+            neighbors = legal_neighbors(grid, source)
+            if neighbors and not any((source, target) in edges for target in neighbors):
+                digest = hashlib.sha256(seed + f":exit:{row},{col}".encode()).digest()
+                edges.add((source, neighbors[int.from_bytes(digest[:4], "big") % len(neighbors)]))
     if start is not None:
         route_targets = [tuple(cell) for cell in stops]
         current_target = tuple(start)

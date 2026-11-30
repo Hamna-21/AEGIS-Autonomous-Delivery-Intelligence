@@ -26,7 +26,7 @@ from part_d import AEGISCommandInterface, ValidationError
 from part_d.interface import ALGORITHMS
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "outputs" / "research"
+OUT = ROOT / "results"
 SEED = int(hashlib.sha256("|".join(sorted(CMS_IDS)).encode()).hexdigest()[:12], 16)
 SCENARIOS_PER_CONFIGURATION = 30
 TERRAIN_COST = INSTANCE["terrain_cost"]
@@ -651,14 +651,11 @@ def main(rival_weights=None):
     for item in OUT.iterdir():
         if item.is_file():
             item.unlink()
-        elif item.is_dir():
-            import shutil
-            shutil.rmtree(item)
     manifest = {"seed": SEED, "stamp": GROUP_STAMP, "instance_id": INSTANCE_ID, "instance": INSTANCE, "scenarios_per_configuration": SCENARIOS_PER_CONFIGURATION, "search_configurations": ["baseline", "fog", "one_way", "fog_one_way", "all_twists"], "search_depth_limit": SEARCH_DEPTH_LIMIT, "rival_configurations": ["deterministic", "stochastic_slip"], "members": MEMBERS, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(GROUP_STAMP); print(f"instance_id: {INSTANCE_ID}"); print("Running Part B search experiments..."); search_rows = run_search_experiments(); print(f"  raw rows: {len(search_rows)}")
     weight_rows = []
-    tuning_path = ROOT / "part_c" / "results" / "weight_tuning.csv"
+    tuning_path = ROOT / "results" / "part_c" / "weight_tuning.csv"
     if tuning_path.exists():
         with tuning_path.open(newline="", encoding="utf-8") as stream:
             weight_rows = list(csv.DictReader(stream))

@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 import streamlit as st
 import numpy as np
 
-from common import stamp
+from common import MEMBERS, stamp
 from config import CMS_IDS
 from oel_instance import make_instance
 from ui.backend import (INSTANCE, make_edges, make_problem, load_ui_grid, plan,
@@ -41,7 +41,12 @@ def main():
     ctx = build_context()
     st.sidebar.markdown('<div class="brand-mark">◈ AEGIS</div><div class="brand-sub">AUTONOMOUS DELIVERY<br>INTELLIGENCE</div>', unsafe_allow_html=True)
     st.sidebar.markdown('<span class="pill">ONLINE</span><span class="pill">LOCAL WORLD MODEL</span>', unsafe_allow_html=True)
-    page = st.sidebar.radio("Sections", PAGES)
+    page = st.sidebar.radio("OEL sections", PAGES)
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("**Project team**")
+    for name, cms_id in MEMBERS:
+        st.sidebar.caption(f"{name} | CMS ID: {cms_id}")
+    st.sidebar.caption(f"Instance ID: {ctx.instance_id}")
     render(page, ctx)
     st.caption(stamp() + f" | instance_id: {INSTANCE['instance_id']}")
 

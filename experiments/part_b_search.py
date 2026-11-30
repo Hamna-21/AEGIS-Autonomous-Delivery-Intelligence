@@ -18,7 +18,7 @@ from part_b.search import (DeliveryProblem, a_star, bfs,
 from world.grid import TERRAIN_NAMES
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "part_b" / "results"
+OUT = ROOT / "results" / "part_b"
 MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
 TERRAIN_COST = INSTANCE["terrain_cost"]
 START = tuple(INSTANCE["start"])
