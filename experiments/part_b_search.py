@@ -183,21 +183,68 @@ def run_memory_comparison():
 
 
 def render_route(grid, path, stops, start, rival, stamp, instance_id):
-    size = 12
-    colors = {-1: "#1f2937", 0: "#d9eee6", 1: "#aed6bf", 2: "#c8a879", 3: "#7eb4b8"}
-    pieces = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{grid.shape[1]*size}" height="{grid.shape[0]*size+64}">',
-              '<rect width="100%" height="100%" fill="#f6faf8"/>']
+    size = 16
+    pad = 8
+    w_grid = grid.shape[1] * size
+    h_grid = grid.shape[0] * size
+    colors = {-1: "#17130f", 0: "#f1f1ee", 1: "#d6d9cf", 2: "#c6bba8", 3: "#a9cbe8"}
+    defs = (
+        '<defs>'
+        '<pattern id="grass" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M2 6l1.5-3M5 7l1.5-3" stroke="#8a8a6a" stroke-width=".9" opacity=".7"/></pattern>'
+        '<pattern id="mud" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#8a6a42" opacity=".8"/><circle cx="5" cy="5" r=".7" fill="#8a6a42" opacity=".6"/></pattern>'
+        '<pattern id="ford" width="8" height="6" patternUnits="userSpaceOnUse"><path d="M0 3q2-2 4 0t4 0" fill="none" stroke="#5b8fbf" stroke-width=".9"/></pattern>'
+        '</defs>'
+    )
+    W, H = w_grid + 2 * pad, h_grid + 2 * pad + 56
+    pieces = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">',
+        defs,
+        f'<rect width="100%" height="100%" fill="#e6e6e3"/>',
+        f'<rect x="{pad-2}" y="{pad-2}" width="{w_grid+4}" height="{h_grid+4}" fill="#d4d4d0" stroke="#17130f" stroke-width="2"/>',
+    ]
     for r in range(grid.shape[0]):
         for c in range(grid.shape[1]):
-            pieces.append(f'<rect x="{c*size}" y="{r*size}" width="{size}" height="{size}" fill="{colors[int(grid[r,c])]}" stroke="#ffffff" stroke-width=".5"/>')
+            v = int(grid[r, c])
+            x, y, cw = pad + c * size, pad + r * size, size - 1
+            pieces.append(f'<rect x="{x}" y="{y}" width="{cw}" height="{cw}" fill="{colors[v]}"/>')
+            if v == -1:
+                pieces.append(f'<rect x="{x+2}" y="{y+2}" width="{cw-4}" height="{cw-4}" fill="none" stroke="#6b5f4e" stroke-width="0.9"/>')
+            elif v in (1, 2, 3):
+                pat = {1: "grass", 2: "mud", 3: "ford"}[v]
+                pieces.append(f'<rect x="{x}" y="{y}" width="{cw}" height="{cw}" fill="url(#{pat})"/>')
     if path:
-        points = " ".join(f"{c*size+size/2},{r*size+size/2}" for r,c in path)
-        pieces.append(f'<polyline points="{points}" fill="none" stroke="#00a47b" stroke-width="3"/>')
-    for cell, color, label in [(start, "#1570b8", "S"), (rival, "#d25343", "R")]:
-        r,c=cell; pieces.append(f'<circle cx="{c*size+size/2}" cy="{r*size+size/2}" r="5" fill="{color}"/><text x="{c*size+size/2}" y="{r*size+size/2+3}" text-anchor="middle" fill="white" font-size="7">{label}</text>')
-    for i,(r,c) in enumerate(stops,1):
-        pieces.append(f'<circle cx="{c*size+size/2}" cy="{r*size+size/2}" r="4" fill="#d59d2a"/><text x="{c*size+size/2}" y="{r*size+size/2+2}" text-anchor="middle" fill="white" font-size="6">{i}</text>')
-    pieces.append(f'<text x="5" y="{grid.shape[0]*size+20}" font-size="11" fill="#243a33">Route from actual CMS grid. S start, R rival, numbered circles delivery order.</text><text x="5" y="{grid.shape[0]*size+40}" font-size="8" fill="#52665f">{stamp} | instance_id: {instance_id}</text></svg>')
+        points = " ".join(f"{pad + c*size + size/2},{pad + r*size + size/2}" for r, c in path)
+        pieces.append(f'<polyline points="{points}" fill="none" stroke="#f7f7f5" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>')
+        pieces.append(f'<polyline points="{points}" fill="none" stroke="#f26a1b" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>')
+    # Rival: black diamond
+    rr, rc = rival
+    rx, ry, d = pad + rc * size + size / 2, pad + rr * size + size / 2, size * 0.42
+    pieces.append(f'<polygon points="{rx},{ry-d} {rx+d},{ry} {rx},{ry+d} {rx-d},{ry}" fill="#17130f" stroke="#f7f7f5" stroke-width="1.5"/>')
+    # Delivery stations: white numbered discs with black outline
+    for i, (r, c) in enumerate(stops, 1):
+        cx, cy = pad + c * size + size / 2, pad + r * size + size / 2
+        pieces.append(f'<circle cx="{cx}" cy="{cy}" r="6.8" fill="#ffffff" stroke="#17130f" stroke-width="2.1"/>')
+        pieces.append(f'<text x="{cx}" y="{cy+3.2}" text-anchor="middle" font-family="Georgia,serif" font-weight="700" fill="#17130f" font-size="9.2">{i}</text>')
+    # Start / courier: orange square with black border
+    sr, sc = start
+    sx, sy = pad + sc * size + size / 2, pad + sr * size + size / 2
+    pieces.append(f'<rect x="{sx-4.5}" y="{sy-4.5}" width="9" height="9" fill="#f26a1b" stroke="#17130f" stroke-width="1.8"/>')
+    # Legend row & attribution stamp
+    ly = pad + h_grid + 24
+    pieces.append(
+        f'<rect x="{pad}" y="{ly-9}" width="10" height="10" fill="#f26a1b" stroke="#17130f" stroke-width="1.5"/>'
+        f'<text x="{pad+15}" y="{ly}" font-family="Georgia,serif" font-size="11.5" font-weight="700" fill="#17130f">Start</text>'
+        f'<circle cx="{pad+76}" cy="{ly-4}" r="5.5" fill="#ffffff" stroke="#17130f" stroke-width="1.7"/>'
+        f'<text x="{pad+87}" y="{ly}" font-family="Georgia,serif" font-size="11.5" font-weight="700" fill="#17130f">Numbered delivery station</text>'
+        f'<polygon points="{pad+272},{ly-10} {pad+278},{ly-4} {pad+272},{ly+2} {pad+266},{ly-4}" fill="#17130f" stroke="#f7f7f5" stroke-width="1"/>'
+        f'<text x="{pad+284}" y="{ly}" font-family="Georgia,serif" font-size="11.5" font-weight="700" fill="#17130f">Rival display position</text>'
+        f'<line x1="{pad+442}" y1="{ly-4}" x2="{pad+464}" y2="{ly-4}" stroke="#f26a1b" stroke-width="4.5" stroke-linecap="round"/>'
+        f'<text x="{pad+471}" y="{ly}" font-family="Georgia,serif" font-size="11.5" font-weight="700" fill="#17130f">Planned route</text>'
+    )
+    pieces.append(
+        f'<text x="{W/2}" y="{ly+22}" text-anchor="middle" font-family="Georgia,serif" font-size="9.5" fill="#4f483d">'
+        f'{stamp} | instance_id: {instance_id}</text></svg>'
+    )
     (OUT / "planned_route.svg").write_text("".join(pieces), encoding="utf-8")
 
 
