@@ -462,12 +462,12 @@ class UITests(unittest.TestCase):
         with patch("ui.components.st") as fake_st:
             inject_styles()
         style = fake_st.markdown.call_args.args[0]
-        self.assertIn("color:#fff !important", style)
-        self.assertIn("background:#176345 !important", style)
+        self.assertIn("color:var(--ink) !important", style)
+        self.assertIn("background:var(--orange) !important", style)
         self.assertIn("focus-visible", style)
-        self.assertIn("Georgia,'Times New Roman',serif", style)
+        self.assertIn("Fraunces", style)
         self.assertIn("[data-testid=\"stRadio\"] p", style)
-        self.assertIn("font-size:.84rem !important", style)
+        self.assertIn("font-size:.9rem !important", style)
 
 
 if __name__ == "__main__":

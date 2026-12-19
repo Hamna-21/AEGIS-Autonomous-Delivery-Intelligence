@@ -101,7 +101,7 @@ def _tree_svg(tree, selected_path=(), max_nodes=60, width=1800,
         y = 52 + level * 112
         for i, node_id in enumerate(ids):
             positions[node_id] = (width * (i + 1) / (len(ids) + 1), y)
-    svg = [f'<div style="max-width:100%;overflow:auto;border:1px solid #d9e4df;border-radius:8px;background:#fff"><svg xmlns="http://www.w3.org/2000/svg" width="{width}px" height="{height}px" viewBox="0 0 {width} {height}" role="img" aria-label="Game tree from the selected adversarial search">']
+    svg = [f'<div style="max-width:100%;overflow:auto;border:1px solid #17130f;border-radius:8px;background:#fff"><svg xmlns="http://www.w3.org/2000/svg" width="{width}px" height="{height}px" viewBox="0 0 {width} {height}" role="img" aria-label="Game tree from the selected adversarial search">']
     for node_id in ordered:
         node = by_id[node_id]
         parent = node["parent"]
@@ -109,7 +109,7 @@ def _tree_svg(tree, selected_path=(), max_nodes=60, width=1800,
             x1, y1 = positions[parent]
             x2, y2 = positions[node_id]
             selected_edge = node_id in principal and parent in principal
-            color = "#b84d4d" if node["kind"] == "pruned" else ("#176345" if selected_edge else "#9aafa3")
+            color = "#17130f" if node["kind"] == "pruned" else ("#f26a1b" if selected_edge else "#8a7f6c")
             dash = ' stroke-dasharray="6 5"' if node["kind"] == "pruned" else ""
             line_width = 3 if selected_edge else 1.4
             svg.append(f'<line x1="{x1:.1f}" y1="{y1+31:.1f}" x2="{x2:.1f}" y2="{y2-31:.1f}" stroke="{color}" stroke-width="{line_width}"{dash}/>')
@@ -118,13 +118,13 @@ def _tree_svg(tree, selected_path=(), max_nodes=60, width=1800,
         x, y = positions[node_id]
         kind = node["kind"]
         if kind == "pruned":
-            fill, stroke = "#fff1f1", "#b84d4d"
+            fill, stroke = "#d4d4d0", "#17130f"
         elif node_id in principal:
-            fill, stroke = "#dcefe4", "#176345"
+            fill, stroke = "#fbd3b6", "#f26a1b"
         elif node["actor"] == "MAX":
-            fill, stroke = "#e8f2ee", "#4c8066"
+            fill, stroke = "#f7f7f5", "#17130f"
         else:
-            fill, stroke = "#fff4df", "#bb8a37"
+            fill, stroke = "#f7f7f5", "#f26a1b"
         move = html.escape(str(node["action"] or "root"))
         score = (f"leaf={node['score']:.1f}" if kind == "leaf" and node["score"] is not None
                  else ("pruned" if kind == "pruned" else f"d={node['remaining']}"))
@@ -142,9 +142,9 @@ def _tree_svg(tree, selected_path=(), max_nodes=60, width=1800,
             f"{node['actor']} {move}; {score}; alpha={node.get('alpha')}; beta={node.get('beta')}; "
             f"agent={node['agent']}; rival={node['rival']}", quote=True)
         svg.append(f'<g><title>{tooltip}</title><rect x="{x-62:.1f}" y="{y-31:.1f}" width="124" height="62" rx="7" fill="{fill}" stroke="{stroke}" stroke-width="{2.4 if node_id in principal else 1.2}"/>')
-        svg.append(f'<text x="{x:.1f}" y="{y-12:.1f}" text-anchor="middle" font-family="Georgia,serif" font-size="12" font-weight="700" fill="#243b31">{node["actor"]}</text>')
-        svg.append(f'<text x="{x:.1f}" y="{y+3:.1f}" text-anchor="middle" font-family="Georgia,serif" font-size="10" fill="#40574c">{move}</text>')
-        svg.append(f'<text x="{x:.1f}" y="{y+19:.1f}" text-anchor="middle" font-family="Georgia,serif" font-size="8.5" fill="#40574c">{html.escape(state_detail)}</text></g>')
+        svg.append(f'<text x="{x:.1f}" y="{y-12:.1f}" text-anchor="middle" font-family="Georgia,serif" font-size="12" font-weight="700" fill="#17130f">{node["actor"]}</text>')
+        svg.append(f'<text x="{x:.1f}" y="{y+3:.1f}" text-anchor="middle" font-family="Georgia,serif" font-size="10" fill="#3a3226">{move}</text>')
+        svg.append(f'<text x="{x:.1f}" y="{y+19:.1f}" text-anchor="middle" font-family="Georgia,serif" font-size="8.5" fill="#3a3226">{html.escape(state_detail)}</text></g>')
     svg.append("</svg></div>")
     return "".join(svg)
 
@@ -195,7 +195,7 @@ def world_model(ctx):
             st.code(f"{cell} | {terrain}\nEntry cost: {INSTANCE['terrain_cost'].get(terrain, 'blocked')}")
         st.caption(f"Blocked cells: {np.count_nonzero(ctx.grid < 0)/ctx.grid.size:.1%} | Rival: {INSTANCE['adversary']} | Slip: {INSTANCE['slip_probability']:.0%}")
     with survey:
-        draw(ctx.grid, ctx.start, ctx.rival, ctx.stops, [], fog=radius if fog_on and lens == "Agent perception" else None, search_windows=[(cell, 0, "#c65d3b")])
+        draw(ctx.grid, ctx.start, ctx.rival, ctx.stops, [], fog=radius if fog_on and lens == "Agent perception" else None, search_windows=[(cell, 0, "#f26a1b")])
     st.caption(f"Visible cells: {int(mask.sum())} of {ctx.grid.size}. One-way mode: {'on' if one_way_on else 'off'}. Deadlines: {'on' if deadline_on else 'off'}.")
 
     st.subheader("PEAS and environment")
@@ -287,7 +287,7 @@ def route_planning(ctx):
             st.caption("Route order: " + " → ".join(
                 f"Delivery {index}: ({cell[0]}, {cell[1]})"
                 for index, cell in enumerate(ordered_deliveries, 1)))
-            st.caption("The purple map numbers identify delivery stops only. They are not movement-step numbers and are unrelated to Rival Intelligence node counts or evaluation scores. Use the table below for the exact cell-by-cell route.")
+            st.caption("The white numbered station discs identify delivery stops only. They are not movement-step numbers and are unrelated to Rival Intelligence node counts or evaluation scores. Use the table below for the exact cell-by-cell route.")
             st.markdown("**Numbered route steps**")
             st.caption("Step 0 is the starting cell. Each following row is the next cell on the planner's returned path. Terrain cost shown here excludes any deadline penalty, while the Cost metric above is the planner's full objective cost.")
             st.dataframe(_route_step_rows(mission_ctx.grid, result["path"], mission_stops,
@@ -383,12 +383,12 @@ def rival_intelligence(default_ctx):
     search_radius = max(4, depth + 1)
     st.subheader("Search area on the actual city grid")
     draw(mission_ctx.grid, agent, rival, [target],
-         search_windows=[(agent, search_radius, "#1769aa"),
-                         (rival, search_radius, "#d97706")])
+         search_windows=[(agent, search_radius, "#f26a1b"),
+                         (rival, search_radius, "#17130f")])
     st.caption(
-        f"Blue outline: free cells within {search_radius} rows and columns of the agent. "
-        f"Amber outline: free cells within {search_radius} rows and columns of the rival. "
-        f"Purple marker: current target ({target[0]}, {target[1]}). "
+        f"Dashed window around the orange agent: free cells within {search_radius} rows and columns of the agent. "
+        f"Dashed window around the black-diamond rival: free cells within {search_radius} rows and columns of the rival. "
+        f"White station: current target ({target[0]}, {target[1]}). "
         f"This {mission_ctx.grid.shape[0]}×{mission_ctx.grid.shape[1]} city has "
         f"{int(np.count_nonzero(mission_ctx.grid >= 0))} passable cells; the reduced game "
         f"searches {len(game.passable)} positions from these local windows plus the target."
@@ -472,12 +472,6 @@ def _render_decision(game, state, decision, actor_position, attribution, tree_wi
 def mission_control(ctx):
     hero("E · INTEGRATION & MISSION CONTROL", "Autonomous delivery mission",
          "Choose a mission, configure the world, then play or advance one tick at a time.")
-    st.markdown("""<style>
-    [data-testid="stAppViewContainer"] { background:#f3f7f4; }
-    [data-testid="stMetric"] { background:#ffffff; border:1px solid #d4e2d9; border-radius:10px; padding:12px 14px; }
-    [data-testid="stMetricLabel"] p { color:#486257 !important; font-size:14px !important; }
-    [data-testid="stMetricValue"] { color:#173d2c !important; font-weight:700 !important; }
-    </style>""", unsafe_allow_html=True)
     st.subheader("Mission setup")
     mode = st.radio("Mission mode", ["Official Instance", "Custom Mission", "Generated Scenario"],
                     horizontal=True, key="mission_mode")
@@ -702,7 +696,7 @@ def mission_control(ctx):
             if ordered:
                 st.caption("Current plan reaches deliveries in order: " + " → ".join(
                     f"{index}. ({cell[0]}, {cell[1]})" for index, cell in enumerate(ordered, 1)))
-            st.caption("Purple map numbers are delivery order. They are separate from movement-step numbers in the table and rival search metrics.")
+            st.caption("White numbered stations show delivery order. They are separate from movement-step numbers in the table and rival search metrics.")
             st.markdown("**Current planned path, in step order**")
             st.dataframe(_route_step_rows(mission_grid, display_path, mission_stops,
                                           mission_id),
@@ -1127,7 +1121,7 @@ def analytics(ctx):
                     row[label.title()] = match["rate"]
                 outcome_chart.append(row)
             st.bar_chart(outcome_chart, x="condition", y=["Win", "Draw", "Loss"],
-                         color=["#24734d", "#e5aa3a", "#c85858"],
+                         color=["#f26a1b", "#8a7f6c", "#17130f"],
                          x_label="Movement condition", y_label="Outcome rate",
                          alt="Win draw and loss rates with measured 95 percent intervals in table")
             st.caption("Rates use the recorded game outcomes. Wilson 95% intervals are shown in the table. Slip cost can be negative when a random move shortens a route.")

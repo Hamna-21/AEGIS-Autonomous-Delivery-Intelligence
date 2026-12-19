@@ -15,7 +15,7 @@ from config import CMS_IDS
 from oel_instance import make_instance
 from ui.backend import (INSTANCE, make_edges, make_problem, load_ui_grid, plan,
                         read_csv, run_search)
-from ui.components import inject_styles
+from ui.components import inject_styles, masthead
 from ui.config import AppContext, PAGES
 from ui.pages import render
 
@@ -36,10 +36,10 @@ def build_context():
 
 
 def main():
-    st.set_page_config(page_title="AEGIS | The Living City", layout="wide")
+    st.set_page_config(page_title="AEGIS | Night Dispatch", page_icon="🚦", layout="wide")
     inject_styles()
     ctx = build_context()
-    st.markdown('<header class="atlas"><small>AEGIS / CS-370</small><h1>The Living City</h1><p>An experiment in autonomous decision-making.</p></header>', unsafe_allow_html=True)
+    masthead(MEMBERS, ctx.instance_id)
     st.caption(f"Instance {ctx.instance_id} | {stamp()}")
     chapters = ["01 The World", "02 The Search", "03 The Rival", "04 The Dispatcher", "05 The Evidence"]
     chapter = st.radio("Research chapters", chapters, horizontal=True, label_visibility="collapsed")
