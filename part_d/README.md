@@ -73,7 +73,8 @@ quota during the run, so cached real responses and the configured
 settings for 20 distinct requests, with a recorded real answering model on
 every row.
 
-With validation enabled, 16 of 20 tool executions succeeded (80 percent),
+In the historical saved run (before the independent-baseline correction),
+with validation enabled, 16 of 20 tool executions succeeded (80 percent),
 mean successful route or simulation cost was 86.0, and there were 20 selected
 tool calls. With validation disabled, 16 of 20 succeeded, mean successful
 cost was also 86.0, and there were 20 selected tool calls. Direct execution
@@ -82,7 +83,14 @@ in each setting, including the four genuinely infeasible ordered routes.
 There were no wrong tool selections, invented arguments, ignored constraints,
 or preflight validation rejections in this sample. The two traces are from
 different real requests and contain the tool call and observed result, not
-private model reasoning.
+private model reasoning. No validation benefit was observed in that sample.
+The old direct comparison replayed the model's own arguments, so it does not
+establish independent task accuracy. The updated experiment executes the
+manually specified expected arguments, explicitly preserves required delivery
+order in simulations, and distinguishes task success from tool execution.
+Regenerate the results with valid Gemini access before reporting the updated
+comparison. Existing CSVs and traces are historical evidence, not results of
+the corrected protocol.
 
 Run the tool tests with:
 
@@ -94,6 +102,7 @@ python -m unittest tests.test_part_d tests.test_run_all -v
 
 Live success depends on Google's current model availability, project quota,
 and network access. The 20-request evaluation uses one generated request set,
-so it is a demonstration and not a broad language benchmark. The direct
-comparison verifies the parsed tool operation and result, not the quality of
-unexposed model reasoning.
+so it is a demonstration and not a broad language benchmark. The independent
+direct comparison measures task outcomes; it does not evaluate private model
+reasoning. A separate challenging request set is needed to establish whether
+validation improves accuracy or prevents hallucinated arguments.

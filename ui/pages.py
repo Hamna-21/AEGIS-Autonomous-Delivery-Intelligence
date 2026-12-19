@@ -170,11 +170,6 @@ def _render_search_tree(decision, label, show_bounds, width):
 
 def world_model(ctx):
     hero("A · WORLD MODEL", "The generated city", "Inspect the actual CMS-generated world and its active environmental rules.")
-    st.caption(f"Instance {INSTANCE.get('instance_id', 'unknown')} | {stamp()}")
-    st.subheader("Grid, terrain costs and obstacles")
-    st.dataframe([{"terrain": name, "cost": cost} for name, cost in INSTANCE["terrain_cost"].items()],
-                 width="stretch", hide_index=True)
-    st.caption(f"Live CMS world: {ctx.grid.shape[0]} × {ctx.grid.shape[1]}. Dark cells are obstacles. Terrain distribution and measured cost-map benchmark are in Analytics, World.")
 
     official_twists = set(INSTANCE.get("twists", ()))
     st.session_state.setdefault("mission_fog", "fog_partial_observability" in official_twists)
@@ -185,13 +180,26 @@ def world_model(ctx):
     one_way_on = bool(st.session_state["mission_oneway"])
     deadline_on = bool(st.session_state["mission_deadlines"])
     radius = int(st.session_state["mission_fog_radius"])
-    st.subheader("Environment settings used by Mission Control")
-    st.caption(f"Fog: {'enabled' if fog_on else 'disabled'} | One-way streets: {'enabled' if one_way_on else 'disabled'} | Parcel deadlines: {'enabled' if deadline_on else 'disabled'} | Fog radius: {radius} cells. Change these in Mission Control.")
     observed, mask = observe(ctx.grid, ctx.start, radius) if fog_on else (ctx.grid, np.ones(ctx.grid.shape, dtype=bool))
-    draw(ctx.grid, ctx.start, ctx.rival, ctx.stops, [], fog=radius if fog_on else None)
+    survey, notes = st.columns([3, 1])
+    with notes:
+        lens = st.radio("City lens", ["Terrain survey", "Agent perception"])
+        st.caption(f"{ctx.grid.shape[0]} × {ctx.grid.shape[1]} cells | " + " · ".join(f"{name} {cost}" for name, cost in INSTANCE["terrain_cost"].items()))
+        row = st.number_input("Survey row", 0, int(ctx.grid.shape[0]-1), int(ctx.start[0]))
+        col = st.number_input("Survey column", 0, int(ctx.grid.shape[1]-1), int(ctx.start[1]))
+        cell = (int(row), int(col))
+        terrain = {0:"road", 1:"grass", 2:"mud", 3:"ford"}.get(int(ctx.grid[cell]), "obstacle")
+        if lens == "Agent perception" and not mask[cell]:
+            st.code(f"{cell} | outside perception")
+        else:
+            st.code(f"{cell} | {terrain}\nEntry cost: {INSTANCE['terrain_cost'].get(terrain, 'blocked')}")
+        st.caption(f"Blocked cells: {np.count_nonzero(ctx.grid < 0)/ctx.grid.size:.1%} | Rival: {INSTANCE['adversary']} | Slip: {INSTANCE['slip_probability']:.0%}")
+    with survey:
+        draw(ctx.grid, ctx.start, ctx.rival, ctx.stops, [], fog=radius if fog_on and lens == "Agent perception" else None, search_windows=[(cell, 0, "#c65d3b")])
     st.caption(f"Visible cells: {int(mask.sum())} of {ctx.grid.size}. One-way mode: {'on' if one_way_on else 'off'}. Deadlines: {'on' if deadline_on else 'off'}.")
 
     st.subheader("PEAS and environment")
+    st.graphviz_chart('digraph {rankdir=LR; node [shape=plaintext]; Environment -> Sensors -> Agent -> Actuators -> Environment; Agent -> Performance [label="evaluated by"]; }')
     peas = [
         {"element": "Performance", "description": "Deliver every parcel, minimize terrain and late penalties, and avoid illegal moves."},
         {"element": "Environment", "description": f"{ctx.grid.shape[0]} by {ctx.grid.shape[1]} grid with weighted terrain, obstacles, fog={fog_on}, one-way streets={one_way_on}, deadlines={deadline_on}, and a rival."},
@@ -245,10 +253,21 @@ def route_planning(ctx):
         if not st.session_state.get("mission_deadlines", True):
             problem.deadlines = ()
         result = PLANNERS[planner](problem)
+        microscope = []
+        cost = 0.0
+        previous = None
+        for state in getattr(result, "states", ()):
+            if previous is not None:
+                cost += next(edge for successor, edge in problem.successors(previous) if successor == state)
+            estimate = problem.heuristic(state)
+            microscope.append({"Cell": str(state.position), "Delivered stops": str(sorted(i+1 for i in state.delivered)),
+                               "g": cost, "h": estimate, "f": cost + estimate,
+                               "Visible cells": len(state.known_cells) if problem.fog_enabled else int(problem.grid.size)})
+            previous = state
         st.session_state["route_planning_result"] = {
             "found": result.found, "cost": result.cost, "nodes": result.nodes_expanded,
             "runtime": result.runtime_seconds, "path": [tuple(cell) for cell in result.path],
-            "algorithm": planner, "instance_id": mission_ctx.instance_id,
+            "algorithm": planner, "instance_id": mission_ctx.instance_id, "microscope": microscope,
         }
     result = st.session_state.get("route_planning_result")
     if result and result.get("instance_id") == mission_ctx.instance_id:
@@ -259,6 +278,10 @@ def route_planning(ctx):
             metrics[2].metric("Expanded", result["nodes"])
             metrics[3].metric("Runtime", f"{result['runtime'] * 1000:.2f} ms")
             draw(mission_ctx.grid, mission_start, mission_rival, mission_stops, result["path"])
+            states = result.get("microscope", [])
+            if len(states) > 1:
+                step = st.slider("Decision microscope: solution step", 0, len(states)-1)
+                st.json(states[step])
             visited = [cell for cell in result["path"] if cell in mission_stops]
             ordered_deliveries = list(dict.fromkeys(visited))
             st.caption("Route order: " + " → ".join(
@@ -662,6 +685,11 @@ def mission_control(ctx):
             st.caption(f"Agent at ({state['agent'][0]}, {state['agent'][1]}) observes {int(observation_mask.sum())} of {mission_grid.size} cells. Map arrows show permitted one-way directions.")
 
         st.caption("Deadline time is accumulated terrain cost, not number of moves.")
+        if state.get("movement_log"):
+            with st.expander("Route autopsy"):
+                st.dataframe([dict(event, instance_id=mission_id, team=stamp())
+                              for event in state["movement_log"]], hide_index=True, width="stretch")
+                st.caption("Move cost difference compares the actual and intended terrain entries on that tick.")
         deadline_rows = planned_arrival_rows(state, mission_grid, INSTANCE["terrain_cost"])
         for row in deadline_rows:
             row["team_members"] = stamp()
@@ -748,6 +776,10 @@ def assistant(ctx):
             st.caption("Route: " + " → ".join(f"({r}, {c})" for r, c in path))
         trace = result_data.get("trace", [])
         st.caption("Sense → Reason → Act: " + " → ".join(event["phase"] for event in trace))
+        with st.expander("Execution record"):
+            st.json(trace)
+    with st.expander("Recorded dispatcher trials"):
+        st.dataframe(_result_csv("part_d_llm_raw.csv"), hide_index=True, width="stretch")
 
 
 def _result_csv(name):

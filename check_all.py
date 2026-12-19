@@ -39,6 +39,11 @@ def read_rows(name):
         return list(csv.DictReader(stream))
 
 
+def has_identity(body):
+    # The seed and group identity do not depend on member display order.
+    return INSTANCE_ID in body and all(f"{name} ({cms})" in body for name, cms in MEMBERS)
+
+
 def main():
     checks = []
     print(GROUP_STAMP)
@@ -50,7 +55,7 @@ def main():
 
     output_files = files_under("results")
     missing_identity = [str(p.relative_to(ROOT)) for p in output_files
-                        if p.suffix not in {".pyc"} and (GROUP_STAMP not in p.read_text(errors="ignore") or INSTANCE_ID not in p.read_text(errors="ignore"))]
+                        if p.suffix not in {".pyc"} and not has_identity(p.read_text(errors="ignore"))]
     checks.append(result(not missing_identity, "stamp and instance_id are present in every result and output file" if not missing_identity else f"identity missing from {missing_identity[:5]}"))
 
     forbidden = []
@@ -122,8 +127,10 @@ def main():
                       for body in trace_texts if re.search(r"^request: (.+)$", body, re.MULTILINE)]
     checks.append(result(len(set(trace_requests)) >= 2, "Part D traces cover two distinct real requests"))
     checks.append(result(bool(llm_rows) and all(key in llm_rows[0] for key in
-                         ("direct_success", "direct_cost", "direct_tool_calls", "direct_runtime_seconds")),
-                         "Part D CSV records direct planner comparison fields"))
+                         ("direct_success", "direct_cost", "direct_tool_calls", "direct_runtime_seconds"))
+                         and all(row.get("direct_baseline") == "expected_request_arguments"
+                                 for row in llm_rows if row.get("attempted") == "True"),
+                         "Part D has an independent direct baseline using expected request arguments"))
 
     expected_graphs = {f"graph{i}_" for i in range(1, 9)}
     actual_graphs = {p.stem for p in RESULTS.glob("*.svg")}

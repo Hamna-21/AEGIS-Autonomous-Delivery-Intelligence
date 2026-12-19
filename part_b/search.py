@@ -163,7 +163,7 @@ class DeliveryProblem:
                             if self.deadlines else state.elapsed_cost)
             transition_cost = movement_cost
             for i, stop in enumerate(self.stops):
-                if stop == nxt:
+                if stop == nxt and i not in state.delivered:
                     delivered.add(i)
                     if i < len(self.deadlines) and elapsed_cost > self.deadlines[i]:
                         transition_cost += self.late_penalty

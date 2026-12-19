@@ -78,7 +78,8 @@ def generated_request_cases(grid=None):
         cases.append({"request": f"Simulate delivery from {start} through these stops in this order: {route} with A*, slip probability {slip:.2f}, seed {index}.",
                       "expected_tool": "simulate", "expected_args": {
                           "start": list(start), "stops": [list(x) for x in selected],
-                          "algorithm": "A*", "slip_probability": slip, "seed": index}})
+                          "algorithm": "A*", "slip_probability": slip, "seed": index,
+                          "ordered": True}})
     return cases
 
 
@@ -250,6 +251,24 @@ def run_rival_experiments(weights=None):
     return rows, game_rows
 
 
+def run_direct_case(interface, case):
+    """Execute the independently specified ground-truth request, not model arguments."""
+    tool = case["expected_tool"]
+    tools = {"plan_route": interface.plan_route, "simulate": interface.simulate,
+             "observe_fog": interface.observe_fog}
+    began = time.perf_counter()
+    try:
+        result = tools[tool](**case["expected_args"])
+        success = bool(result.get({"plan_route": "found", "simulate": "complete",
+                                   "observe_fog": "ok"}[tool]))
+        cost = result.get("cost", result.get("executed_cost", ""))
+        error = ""
+    except ValidationError as exc:
+        result = {}; success = False; cost = ""; error = str(exc)
+    return {"success": success, "cost": cost, "result": result, "error": error,
+            "runtime_seconds": time.perf_counter() - began}
+
+
 def run_llm_experiments():
     if not os.getenv("GOOGLE_API_KEY"):
         print("Skipping Part D: GOOGLE_API_KEY is not set. No fake or offline LLM results were generated.")
@@ -264,49 +283,22 @@ def run_llm_experiments():
     traced_requests = set()
     for index, case in enumerate(cases):
         request = case["request"]
+        baseline = run_direct_case(AEGISCommandInterface(grid=benchmark_grid), case)
         for validation in (True, False):
             began = time.perf_counter(); before = len(interface.events)
             trace_events = []
-            direct_success = None; direct_cost = ""; direct_calls = 0; direct_runtime = 0.0
+            direct_success = baseline["success"]; direct_cost = baseline["cost"]
+            direct_calls = 1; direct_runtime = baseline["runtime_seconds"]
+            direct_match = False; result = {}; tool = ""
             try:
                 response = interface.handle(request, validation=validation)
                 trace_events = response.get("trace", [])
-                result = response["result"]; args = response["parsed"]["args"]
+                result = response["result"]
                 tool = response["parsed"]["tool"]
-                if tool == "plan_route":
-                    direct_agent = AEGISCommandInterface(grid=benchmark_grid)
-                    direct_started = time.perf_counter(); direct_calls = 1
-                    direct = direct_agent.plan_route(args["start"], args["stops"],
-                        args.get("algorithm", "a*"), args.get("avoid_mud", False),
-                        args.get("max_cost"), args.get("one_way"), args.get("fog_radius"),
-                        args.get("ordered", False))
-                    direct_cost = direct["cost"] if direct["found"] else None
-                    reported_cost = result.get("cost")
-                    direct_match = reported_cost == direct_cost
-                    direct_success = bool(direct.get("found"))
-                    direct_runtime = time.perf_counter() - direct_started
-                elif tool == "simulate":
-                    direct_agent = AEGISCommandInterface(grid=benchmark_grid)
-                    direct_started = time.perf_counter(); direct_calls = 1
-                    direct = direct_agent.simulate(args["start"], args["stops"],
-                        args.get("slip_probability"), args.get("seed", 0),
-                        args.get("algorithm", "a*"), args.get("one_way"), args.get("fog_radius"),
-                        args.get("ordered", False))
-                    reported_cost = result.get("executed_cost")
-                    direct_match = reported_cost == direct["executed_cost"]
-                    direct_cost = direct["executed_cost"]
-                    direct_success = bool(direct.get("complete"))
-                    direct_runtime = time.perf_counter() - direct_started
-                else:
-                    direct_agent = AEGISCommandInterface(grid=benchmark_grid)
-                    direct_started = time.perf_counter(); direct_calls = 1
-                    direct = direct_agent.observe_fog(args["position"], args.get("radius", 4))
-                    reported_cost = None
-                    direct_match = direct["visible_cells"] == result["visible_cells"]
-                    direct_success = bool(direct.get("ok"))
-                    direct_runtime = time.perf_counter() - direct_started
+                reported_cost = result.get("cost", result.get("executed_cost", ""))
                 error = ""
-                success = bool(result.get("ok"))
+                success = bool(result.get("ok")) and bool(result.get(
+                    {"plan_route": "found", "simulate": "complete", "observe_fog": "ok"}[tool]))
                 model = response.get("model", ""); cache_hit = response.get("cache_hit", False)
             except ValidationError as exc:
                 success = False; direct_match = False; reported_cost = ""; error = str(exc)
@@ -321,33 +313,6 @@ def run_llm_experiments():
             parsed = tool_event.observation if tool_event and isinstance(tool_event.observation, dict) else {}
             actual_tool = parsed.get("tool", "")
             parsed_args = parsed.get("args", {}) if isinstance(parsed.get("args", {}), dict) else {}
-            if actual_tool and direct_calls == 0:
-                direct_calls = 1
-                direct_started = time.perf_counter()
-                try:
-                    direct_agent = AEGISCommandInterface(grid=benchmark_grid)
-                    if actual_tool == "plan_route":
-                        direct = direct_agent.plan_route(parsed_args["start"], parsed_args["stops"],
-                            parsed_args.get("algorithm", "a*"), parsed_args.get("avoid_mud", False),
-                            parsed_args.get("max_cost"), parsed_args.get("one_way"),
-                            parsed_args.get("fog_radius"), parsed_args.get("ordered", False))
-                        direct_success = bool(direct.get("found")); direct_cost = direct.get("cost", "")
-                    elif actual_tool == "simulate":
-                        direct = direct_agent.simulate(parsed_args["start"], parsed_args["stops"],
-                            parsed_args.get("slip_probability"), parsed_args.get("seed", 0),
-                            parsed_args.get("algorithm", "a*"), parsed_args.get("one_way"),
-                            parsed_args.get("fog_radius"), parsed_args.get("ordered", False))
-                        direct_success = bool(direct.get("complete")); direct_cost = direct.get("executed_cost", "")
-                    else:
-                        direct = direct_agent.observe_fog(parsed_args["position"], parsed_args.get("radius", 4))
-                        direct_success = bool(direct.get("ok"))
-                    direct_match = bool(success) == bool(direct_success)
-                except (ValidationError, KeyError, TypeError, ValueError) as direct_error:
-                    direct_success = False
-                    direct_match = (not success and
-                                    (str(direct_error) == error or "no route" in str(direct_error).lower()
-                                     and "no route" in error.lower()))
-                direct_runtime = time.perf_counter() - direct_started
             expected_args = case.get("expected_args", {})
             ignored_constraints = bool(actual_tool and actual_tool != case["expected_tool"])
             if actual_tool:
@@ -372,6 +337,15 @@ def run_llm_experiments():
                     ignored_constraints |= any(int(benchmark_grid[tuple(cell)]) == 2 for cell in route)
                 if parsed_args.get("max_cost") is not None:
                     ignored_constraints = ignored_constraints or float(result.get("cost", 0)) > float(parsed_args["max_cost"])
+            tool_execution_success = success
+            success = bool(success and actual_tool == case["expected_tool"] and not ignored_constraints)
+            if actual_tool == case["expected_tool"] and not ignored_constraints:
+                if success and direct_success:
+                    direct_match = (reported_cost == direct_cost if actual_tool != "observe_fog"
+                                    else result.get("grid") == baseline["result"].get("grid"))
+                elif not success and not direct_success:
+                    direct_match = (error == baseline["error"] if baseline["error"]
+                                    else tool == actual_tool and not error and reported_cost == direct_cost)
             print(f"Part D request {index + 1}/20 validation={validation} model={model or 'none'} cache_hit={cache_hit}")
             has_tool_observation = any(event.get("phase") == "Reason" and event.get("name") == "gemini_langchain.tool_call" for event in trace_events)
             has_act_observation = any(event.get("phase") == "Act" and event.get("name") in
@@ -388,6 +362,7 @@ def run_llm_experiments():
                    "validation": validation, "mode": interface.mode, "model": model,
                    "attempted": True, "evaluation_status": "completed" if success else "failed",
                    "cache_hit": cache_hit, "success": success, "cost": reported_cost,
+                   "tool_execution_success": tool_execution_success,
                    "expected_tool": case["expected_tool"], "actual_tool": actual_tool,
                    "wrong_tool": bool(actual_tool and actual_tool != case["expected_tool"]),
                    "invented_arguments": bool(set(parsed_args) - {
@@ -400,6 +375,7 @@ def run_llm_experiments():
                        event.name == "dispatcher.validation" for event in interface.events[before:])),
                    "tool_calls": int(bool(actual_tool)), "direct_planner_match": direct_match,
                    "direct_success": direct_success if direct_success is not None else "",
+                   "direct_baseline": "expected_request_arguments", "direct_error": baseline["error"],
                    "direct_cost": direct_cost, "direct_tool_calls": direct_calls,
                    "direct_runtime_seconds": direct_runtime,
                    "runtime_seconds": time.perf_counter() - began, "error": error}
@@ -408,18 +384,20 @@ def run_llm_experiments():
                 print(f"Part D stopped after request {index + 1}: {error}. Completed rows are retained; later parts continue.")
                 for pending_index in range(index, 20):
                     for pending_validation in (True, False):
-                        if pending_index == index and pending_validation == validation:
+                        if pending_index == index and (pending_validation == validation or not validation):
                             continue
                         pending = cases[pending_index]
                         skipped = {"part": "D", "request_id": pending_index, "request": pending["request"],
                                    "validation": pending_validation, "mode": interface.mode, "model": "",
                                    "attempted": False, "evaluation_status": "not_attempted_provider_unavailable",
                                    "cache_hit": False, "success": False, "cost": "",
+                                   "tool_execution_success": False,
                                    "expected_tool": pending["expected_tool"], "actual_tool": "",
                                    "wrong_tool": False, "invented_arguments": False,
                                    "ignored_constraints": False, "validation_rejected": False,
                                    "tool_calls": 0, "direct_planner_match": False,
                                    "direct_success": "", "direct_cost": "",
+                                   "direct_baseline": "", "direct_error": "",
                                    "direct_tool_calls": 0, "direct_runtime_seconds": 0.0,
                                    "runtime_seconds": 0.0,
                                    "error": "not attempted because all configured Gemini models were unavailable"}

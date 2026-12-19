@@ -9,6 +9,7 @@ generated world.
 
 ```powershell
 python -m pip install -r requirements.txt
+python -m pytest -v
 python -m unittest discover -s tests -v
 python run_all.py
 python check_all.py
@@ -45,8 +46,18 @@ world movement rules as the research code.
 
 ## Streamlit layout
 
-The sidebar follows the five OEL areas, plus a central Analytics destination.
-Each setting and result has one UI home.
+The Living City opens with a horizontal index of five research chapters.
+The World surveys the seeded city. The Search exposes the six planners and
+lets you inspect a solution state's accumulated cost and heuristic. The Rival
+shows the reduced game and its search trees. The Dispatcher pairs the live
+command desk with recorded trials. In The Evidence, switch between Experiment
+results and Mission playback. Expand Route autopsy after stepping a mission
+to compare intended and actual moves.
+
+For the viva, follow a move from the chapter control in `ui/app.py` to the
+renderer in `ui/pages.py`. The renderer calls the project's planner or game
+model. The map draws its returned coordinates in `ui/components.py`, and
+`ui/mission.py` records the actual transition for playback.
 
 | Navigation | Single home for | Shared with Mission Control |
 | --- | --- | --- |
@@ -69,3 +80,7 @@ shown in the application shell and in research outputs.
 
 See the Part-specific READMEs for assumptions, limitations, experiment design,
 and explanations suitable for a project demonstration.
+
+See [OEL_AUDIT.md](OEL_AUDIT.md) for the requirement-by-requirement review,
+historical experimental evidence, corrective maintenance and outstanding
+submission checks. The audit distinguishes saved results from current runtime verification.

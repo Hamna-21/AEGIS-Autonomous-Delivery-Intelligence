@@ -105,6 +105,21 @@ class SearchTests(unittest.TestCase):
         self.assertNotEqual(problem.state_key(first), problem.state_key(second))
         self.assertEqual(problem.time_cap, 3)
 
+    def test_deadline_penalty_is_charged_only_on_first_delivery(self):
+        problem = DeliveryProblem(self.grid, (0, 0), [(0, 1), (3, 4)],
+                                  self.costs, deadlines=[0, 20], late_penalty=10)
+
+        def move(state, position):
+            return next((nxt, cost) for nxt, cost in problem.successors(state)
+                        if nxt.position == position)
+
+        delivered, cost = move(problem.initial_state(), (0, 1))
+        self.assertEqual(cost, 11)
+        departed, _ = move(delivered, (0, 0))
+        revisited, cost = move(departed, (0, 1))
+        self.assertEqual(cost, 1)
+        self.assertEqual(revisited.delivered, frozenset({0}))
+
     def test_actual_generated_three_stop_problem_is_solvable(self):
         start = tuple(INSTANCE["start"])
         stops = tuple(map(tuple, INSTANCE["delivery_stops"]))

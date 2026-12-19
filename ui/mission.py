@@ -181,6 +181,11 @@ def advance_mission_tick(state, grid, terrain_cost, allowed_edges, game_builder)
     state["cost"] += move_cost
     state["agent"] = actual
     state["path"].append(actual)
+    event = {"Tick": state["tick"], "Origin": str(previous), "Intended": str(intended),
+             "Actual": str(actual), "Slip": actual != intended, "Replanned": False,
+             "Move cost": move_cost,
+             "Move cost difference": move_cost - _terrain_cost(grid, intended, terrain_cost)}
+    state.setdefault("movement_log", []).append(event)
     delivered_now = []
     for index, stop in enumerate(stops):
         if actual == stop and index not in state["delivered"]:
@@ -209,6 +214,7 @@ def advance_mission_tick(state, grid, terrain_cost, allowed_edges, game_builder)
     fog_replan = _newly_visible_plan_is_worse(
         state, grid, remaining_path[1:] if remaining_path else (), terrain_cost)
     if actual != intended or fog_replan:
+        event["Replanned"] = True
         state["replans"] += 1
         new_indices = [i for i in range(len(stops)) if i not in state["delivered"]]
         if new_indices:

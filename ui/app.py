@@ -36,17 +36,17 @@ def build_context():
 
 
 def main():
-    st.set_page_config(page_title="AEGIS", page_icon="◈", layout="wide")
+    st.set_page_config(page_title="AEGIS | The Living City", layout="wide")
     inject_styles()
     ctx = build_context()
-    st.sidebar.markdown('<div class="brand-mark">◈ AEGIS</div><div class="brand-sub">AUTONOMOUS DELIVERY<br>INTELLIGENCE</div>', unsafe_allow_html=True)
-    st.sidebar.markdown('<span class="pill">ONLINE</span><span class="pill">LOCAL WORLD MODEL</span>', unsafe_allow_html=True)
-    page = st.sidebar.radio("OEL sections", PAGES)
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("**Project team**")
-    for name, cms_id in MEMBERS:
-        st.sidebar.caption(f"{name} | CMS ID: {cms_id}")
-    st.sidebar.caption(f"Instance ID: {ctx.instance_id}")
+    st.markdown('<header class="atlas"><small>AEGIS / CS-370</small><h1>The Living City</h1><p>An experiment in autonomous decision-making.</p></header>', unsafe_allow_html=True)
+    st.caption(f"Instance {ctx.instance_id} | {stamp()}")
+    chapters = ["01 The World", "02 The Search", "03 The Rival", "04 The Dispatcher", "05 The Evidence"]
+    chapter = st.radio("Research chapters", chapters, horizontal=True, label_visibility="collapsed")
+    page = PAGES[chapters.index(chapter)]
+    if chapter == chapters[-1]:
+        section = st.radio("Research record", ["Experiment results", "Mission playback"], horizontal=True)
+        page = "Analytics" if section == "Experiment results" else PAGES[4]
     render(page, ctx)
     st.caption(stamp() + f" | instance_id: {INSTANCE['instance_id']}")
 

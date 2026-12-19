@@ -1,5 +1,5 @@
 numpy>=1.26
-streamlit>=1.40
+streamlit>=1.67,<2
 langchain-core>=0.3
 langchain-google-genai>=2.0
 python-dotenv>=1.0

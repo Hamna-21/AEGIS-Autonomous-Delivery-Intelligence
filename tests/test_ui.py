@@ -52,15 +52,15 @@ class UITests(unittest.TestCase):
                 render(label, ctx)
                 page.assert_called_once_with(ctx)
 
-    def test_sidebar_lists_all_members_and_live_instance_id(self):
+    def test_chapter_header_lists_all_members_and_live_instance_id(self):
         ctx = build_context()
         with patch("ui.app.st") as fake_st, patch("ui.app.inject_styles"), \
                 patch("ui.app.build_context", return_value=ctx), \
                 patch("ui.app.render"):
-            fake_st.sidebar.radio.return_value = PAGES[0]
+            fake_st.radio.return_value = "01 The World"
             main()
-        sidebar_text = repr(fake_st.sidebar.caption.call_args_list)
-        self.assertIn(f"Instance ID: {ctx.instance_id}", sidebar_text)
+        sidebar_text = repr(fake_st.caption.call_args_list)
+        self.assertIn(f"Instance {ctx.instance_id}", sidebar_text)
         for name, cms_id in MEMBERS:
             self.assertIn(name, sidebar_text)
             self.assertIn(cms_id, sidebar_text)
@@ -388,7 +388,7 @@ class UITests(unittest.TestCase):
             fake_st.session_state = TestSessionState()
             fake_st.columns.side_effect = lambda count: [MagicMock(__enter__=lambda self: self,
                                                                      __exit__=lambda *args: False)
-                                                           for _ in range(count)]
+                                                           for _ in range(count if isinstance(count, int) else len(count))]
             fake_st.checkbox.return_value = True
             fake_st.slider.return_value = int(INSTANCE.get("fog_radius_assumption", 4))
             world_model(ctx)

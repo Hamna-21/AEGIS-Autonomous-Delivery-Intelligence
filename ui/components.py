@@ -75,6 +75,13 @@ def inject_styles():
       color:#24342f !important; font-family:Georgia,'Times New Roman',serif !important; }
     [data-testid="stExpander"] details > summary svg { flex:0 0 1rem !important;
       width:1rem !important; height:1rem !important; }
+    .stApp { background:#F4F0E6; color:#202520; }
+    .atlas { border-top:4px solid #202520; border-bottom:1px solid #78866B; padding:1rem 0; }
+    .atlas small,.eyebrow,.st-key-cell_readout { font-family:Consolas,monospace; letter-spacing:.09em; }
+    .atlas h1 { font:normal clamp(2.6rem,7vw,5.3rem)/1 Georgia,serif !important; padding:.3rem 0; }
+    .atlas p,.stApp [data-testid="stMarkdownContainer"] p { font-family:system-ui,sans-serif; }
+    .hero { background:transparent; border:0; border-left:4px solid #C65D3B; border-radius:0; }
+    .grid-svg { background:#D5D0C5; border-radius:0; }
     </style>""", unsafe_allow_html=True)
 
 
@@ -91,12 +98,16 @@ def draw(grid, start, rival, stops, path=(), flooded=(), fog=None,
     mid = lambda cell: (cell[1] * size + size // 2, cell[0] * size + size // 2)
     known = visible_mask(grid.shape, start, fog) if fog is not None else None
     svg = [f'<svg class="grid-svg" viewBox="0 0 {cols * size} {rows * size}">']
+    svg.append('<defs><pattern id="grass" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M2 6l2-3" stroke="#78866b"/></pattern><pattern id="mud" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1" fill="#996842"/></pattern><pattern id="ford" width="8" height="6" patternUnits="userSpaceOnUse"><path d="M0 3q2-2 4 0t4 0" fill="none" stroke="#497e85"/></pattern></defs>')
     for r in range(rows):
         for c in range(cols):
             color = COLORS.get(int(grid[r, c]), "#222")
             if fog is not None and max(abs(r - start[0]), abs(c - start[1])) > fog: color = "#0a120e"
             if (r, c) in flooded: color = "#1d6fa5"
             svg.append(f'<rect x="{c * size}" y="{r * size}" width="{size - 1}" height="{size - 1}" fill="{color}"/>')
+            pattern = {1:"grass", 2:"mud", 3:"ford"}.get(int(grid[r,c]))
+            if pattern and (known is None or known[r,c]):
+                svg.append(f'<rect x="{c*size}" y="{r*size}" width="{size-1}" height="{size-1}" fill="url(#{pattern})"/>')
     for center, radius, color in search_windows:
         top = max(0, int(center[0]) - int(radius))
         left = max(0, int(center[1]) - int(radius))
