@@ -42,6 +42,7 @@ class SearchResult:
     max_frontier: int
     max_memory_states: int
     found: bool
+    termination: str = "exhausted"
 
 
 class DeliveryProblem:
@@ -226,10 +227,12 @@ def _reconstruct(parent, goal):
     return states, [s.position for s in states]
 
 
-def _result(name, started, expanded, frontier, memory, cost, path_states, found):
+def _result(name, started, expanded, frontier, memory, cost, path_states, found,
+            termination=None):
     states, path = path_states if path_states else ([], [])
     return SearchResult(name, path, states, cost if found else float("inf"),
-                        expanded, perf_counter() - started, frontier, memory, found)
+                        expanded, perf_counter() - started, frontier, memory, found,
+                        "found" if found else (termination or "exhausted"))
 
 
 def bfs(problem):
@@ -302,28 +305,50 @@ def greedy_best_first_search(problem, inadmissible=False): return _best_first(pr
 def a_star(problem, inadmissible=False): return _best_first(problem, "astar", inadmissible)
 
 
-def depth_limited_search(problem, limit):
+def depth_limited_search(problem, limit, timeout_seconds=None):
     if limit < 0:
         raise ValueError("depth limit must be non-negative")
+    if timeout_seconds is not None and timeout_seconds <= 0:
+        raise ValueError("timeout must be positive")
     started = perf_counter(); root = problem.initial_state(); expanded = 0; peak = 1; memory = 0
+    deadline = started + timeout_seconds if timeout_seconds is not None else None
+    minimum_cost = min(float(value) for value in problem.terrain_cost.values())
+    cutoff = False
+
+    class TimedOut(Exception):
+        pass
+
     def visit(state, depth, path, cost):
-        nonlocal expanded, peak, memory
+        nonlocal expanded, peak, memory, cutoff
+        if deadline is not None and perf_counter() >= deadline:
+            raise TimedOut
         expanded += 1; memory = max(memory, len(path)); peak = max(peak, len(path))
         if problem.is_goal(state): return state, cost, [state]
-        if depth == limit: return None
+        # The heuristic is a lower bound on travel cost. Dividing by the
+        # cheapest step cost gives a lower bound on moves still needed.
+        if depth == limit or depth + problem.heuristic(state) / minimum_cost > limit + 1e-9:
+            cutoff = True
+            return None
         children = list(problem.successors(state))
         children.sort(key=lambda item: problem.heuristic(item[0]))
         for nxt, step in children:
+            if deadline is not None and perf_counter() >= deadline:
+                raise TimedOut
             key = problem.state_key(nxt)
             if key in path: continue
             found = visit(nxt, depth + 1, path | {key}, cost + step)
             if found: return found[0], found[1], [state] + found[2]
         return None
-    found = visit(root, 0, {problem.state_key(root)}, 0.0)
+    try:
+        found = visit(root, 0, {problem.state_key(root)}, 0.0)
+    except TimedOut:
+        return _result("Depth-Limited Search", started, expanded, peak, memory,
+                       0, None, False, "timeout")
     if found:
         goal, cost, chain = found
         return _result("Depth-Limited Search", started, expanded, peak, memory, cost, (chain, [s.position for s in chain]), True)
-    return _result("Depth-Limited Search", started, expanded, peak, memory, 0, None, False)
+    return _result("Depth-Limited Search", started, expanded, peak, memory,
+                   0, None, False, "cutoff" if cutoff else "exhausted")
 
 
 def iterative_deepening_search(problem, max_depth=100):

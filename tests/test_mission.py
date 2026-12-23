@@ -1,10 +1,13 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from config import GRID, INSTANCE, INSTANCE_ID
-from part_b.search import DeliveryProblem, a_star, uniform_cost_search
+from part_b.search import (DeliveryProblem, a_star, depth_limited_search,
+                           uniform_cost_search)
 from ui.backend import make_edges
+from ui.backend import PLANNERS
 from ui.config import AppContext
 from ui.mission import advance_mission_tick, create_mission_state
 from ui.pages import _build_rival_game
@@ -47,6 +50,71 @@ def run_to_terminal(state, grid, edges, build_game, limit=None):
 
 
 class MissionTests(unittest.TestCase):
+    def test_all_six_planners_execute_agent_and_rival_turns(self):
+        grid = np.zeros((5, 5), dtype=int)
+        for planner in PLANNERS:
+            with self.subTest(planner=planner):
+                config = settings(planner=planner, dls_depth_limit=8)
+                state, edges, builder = setup_state(
+                    grid, (1, 1), (4, 4), [(1, 3)], config)
+                advance_mission_tick(state, grid, COSTS, edges, builder)
+                self.assertEqual(state["last_search"]["algorithm"], planner)
+                self.assertTrue(state["last_search"]["found"])
+                self.assertEqual(state["tick"], 1)
+                self.assertNotEqual(state["rival"], (4, 4))
+
+    def test_dls_cutoff_stops_without_moving(self):
+        grid = np.zeros((5, 5), dtype=int)
+        state, edges, builder = setup_state(
+            grid, (2, 2), (4, 4), [(2, 4)],
+            settings(planner="Depth-Limited Search", dls_depth_limit=1))
+        advance_mission_tick(state, grid, COSTS, edges, builder)
+        self.assertEqual(state["status"], "Failed")
+        self.assertEqual(state["tick"], 0)
+        self.assertEqual(state["rival"], (4, 4))
+        self.assertEqual(state["last_search"]["termination"], "cutoff")
+        self.assertIn("depth limit 1", state["failure_reason"])
+
+    def test_dls_timeout_stops_without_moving(self):
+        grid = np.zeros((5, 5), dtype=int)
+        state, edges, builder = setup_state(
+            grid, (2, 2), (4, 4), [(2, 4)],
+            settings(planner="Depth-Limited Search", dls_depth_limit=8))
+        planners = dict(PLANNERS)
+        planners["Depth-Limited Search"] = lambda problem, limit, timeout: (
+            depth_limited_search(problem, limit, timeout_seconds=1e-9))
+        with patch("ui.mission.PLANNERS", planners):
+            advance_mission_tick(state, grid, COSTS, edges, builder)
+        self.assertEqual(state["status"], "Failed")
+        self.assertEqual(state["tick"], 0)
+        self.assertEqual(state["rival"], (4, 4))
+        self.assertEqual(state["last_search"]["termination"], "timeout")
+        self.assertEqual(state["last_search"]["algorithm"],
+                         "Depth-Limited Search")
+        self.assertIn("timed out", state["failure_reason"])
+
+    def test_dls_replanning_uses_same_limit_and_rival_moves_after_success(self):
+        grid = np.zeros((5, 5), dtype=int)
+        for limit, should_find in ((2, False), (4, True)):
+            with self.subTest(limit=limit):
+                state, edges, builder = setup_state(
+                    grid, (2, 2), (4, 4), [(2, 4)],
+                    settings(planner="Depth-Limited Search", dls_depth_limit=limit,
+                             slip=1.0))
+                advance_mission_tick(state, grid, COSTS, edges, builder)
+                self.assertEqual(state["tick"], 1)
+                self.assertEqual(state["replans"], 1)
+                self.assertTrue(state["last_search"]["replanned"])
+                self.assertEqual(state["last_search"]["algorithm"],
+                                 "Depth-Limited Search")
+                self.assertEqual(state["last_search"]["found"], should_find)
+                if should_find:
+                    self.assertNotEqual(state["rival"], (4, 4))
+                else:
+                    self.assertEqual(state["status"], "Failed")
+                    self.assertEqual(state["rival"], (4, 4))
+                    self.assertIn("depth limit 2", state["failure_reason"])
+
     def test_reset_is_deterministic(self):
         grid = np.zeros((8, 8), dtype=int)
         config = settings(slip=0.2)

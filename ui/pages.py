@@ -4,6 +4,7 @@ import html
 import streamlit as st
 import numpy as np
 import time
+from types import SimpleNamespace
 
 from common import stamp
 from config import GRID
@@ -13,7 +14,8 @@ from part_d.interface import AEGISCommandInterface
 from world.fog import observe
 from world.transitions import legal_neighbors
 
-from .backend import (INSTANCE, PLANNERS, ROOT, read_csv, make_problem,
+from .backend import (INSTANCE, PLANNERS, ROOT, DEFAULT_DLS_DEPTH_LIMIT,
+                      read_csv, make_problem, run_search, search_failure_message,
                       custom_mission, generated_scenario, make_edges,
                       official_mission, validate_mission)
 from .config import AppContext
@@ -241,7 +243,13 @@ def route_planning(ctx):
         mission_ctx, mission_start, mission_rival, mission_stops = ctx, ctx.start, ctx.rival, list(ctx.stops)
     st.caption(f"Instance {mission_ctx.instance_id} | {stamp()}")
     st.session_state.setdefault("route_planner", "A*")
+    st.session_state.setdefault("dls_depth_limit", DEFAULT_DLS_DEPTH_LIMIT)
     planner = st.selectbox("Search algorithm", list(PLANNERS), key="route_planner")
+    depth_limit = (int(st.slider("DLS depth limit", min_value=0,
+                               max_value=DEFAULT_DLS_DEPTH_LIMIT,
+                               key="dls_depth_limit"))
+                   if planner == "Depth-Limited Search" else
+                   int(st.session_state["dls_depth_limit"]))
     if st.button("Plan route", type="primary", key="route_planning_run"):
         one_way = bool(st.session_state.get("mission_oneway", "one_way_streets" in INSTANCE.get("twists", ())))
         fog = bool(st.session_state.get("mission_fog", "fog_partial_observability" in INSTANCE.get("twists", ())))
@@ -252,7 +260,7 @@ def route_planning(ctx):
                                instance_id=mission_ctx.instance_id)
         if not st.session_state.get("mission_deadlines", True):
             problem.deadlines = ()
-        result = PLANNERS[planner](problem)
+        result = run_search(problem, planner, depth_limit, PLANNERS)
         microscope = []
         cost = 0.0
         previous = None
@@ -268,9 +276,14 @@ def route_planning(ctx):
             "found": result.found, "cost": result.cost, "nodes": result.nodes_expanded,
             "runtime": result.runtime_seconds, "path": [tuple(cell) for cell in result.path],
             "algorithm": planner, "instance_id": mission_ctx.instance_id, "microscope": microscope,
+            "depth_limit": depth_limit if planner == "Depth-Limited Search" else None,
+            "termination": getattr(result, "termination", "exhausted"),
         }
     result = st.session_state.get("route_planning_result")
-    if result and result.get("instance_id") == mission_ctx.instance_id:
+    if (result and result.get("instance_id") == mission_ctx.instance_id and
+            result.get("algorithm") == planner and
+            result.get("depth_limit") ==
+            (depth_limit if planner == "Depth-Limited Search" else None)):
         if result["found"]:
             metrics = st.columns(4)
             metrics[0].metric("Route found", "Yes")
@@ -296,14 +309,15 @@ def route_planning(ctx):
                          alt="Ordered route steps, coordinates, terrain and movement cost")
             st.caption(f"{stamp()} | instance_id: {mission_ctx.instance_id}")
         else:
-            st.warning("No legal route exists under the current environment settings.")
+            st.warning(search_failure_message(
+                SimpleNamespace(**result), result.get("depth_limit")))
     st.subheader("How the planner represents the task")
     st.caption("All six algorithms search the same multi-delivery state: position, delivered-stop set, elapsed time, and fog knowledge when needed. Obstacles, terrain costs, directed streets and active deadline rules are applied by the shared problem model.")
     st.markdown("**How each algorithm chooses a route**")
     algorithm_guides = [
         {"algorithm": "BFS", "choice rule": "Expands by number of moves, shallowest first.", "cost guarantee": "Fewest moves when the graph is finite; may ignore cheaper terrain."},
         {"algorithm": "Uniform Cost Search", "choice rule": "Expands the frontier state with the lowest accumulated travel cost g.", "cost guarantee": "Lowest cost with non-negative step costs."},
-        {"algorithm": "Depth-Limited Search", "choice rule": "Depth-first exploration, stopped at the configured limit of 80 moves.", "cost guarantee": "Not optimal; can miss routes beyond its limit."},
+        {"algorithm": "Depth-Limited Search", "choice rule": f"Depth-first exploration, stopped at the configured limit of {depth_limit} moves.", "cost guarantee": "Not optimal; can miss routes beyond its limit."},
         {"algorithm": "Iterative Deepening Search", "choice rule": "Repeats depth-limited search with increasing limits and avoids states on the current path.", "cost guarantee": "Fewest moves when a solution is within the finite limit; not terrain-cost optimal."},
         {"algorithm": "Greedy Best-First", "choice rule": "Expands the state with the smallest estimated remaining cost h.", "cost guarantee": "Guides toward stops, but does not guarantee the cheapest route."},
         {"algorithm": "A*", "choice rule": "Expands the state with the smallest g + h, combining cost so far and estimated cost left.", "cost guarantee": "Optimal with this admissible heuristic and non-negative costs."},
@@ -518,13 +532,18 @@ def mission_control(ctx):
     st.session_state.setdefault("mission_rival_type", mission_data.get("adversary", "chaser"))
     st.session_state.setdefault("mission_slip", float(mission_data["slip_probability"]))
     st.session_state.setdefault("route_planner", "A*")
+    st.session_state.setdefault("dls_depth_limit", DEFAULT_DLS_DEPTH_LIMIT)
     st.session_state.setdefault("mission_rival_depth", int(mission_data["adversary_search_depth"]))
     st.session_state.setdefault("mission_speed", 3)
 
     st.subheader("Mission controls")
     first = st.columns(3)
-    planner = first[0].selectbox("Planner", ["BFS", "Uniform Cost Search",
-        "Iterative Deepening Search", "Greedy Best-First", "A*"], key="route_planner")
+    planner = first[0].selectbox("Planner", list(PLANNERS), key="route_planner")
+    dls_depth_limit = (int(first[0].slider("DLS depth limit", min_value=0,
+                                    max_value=DEFAULT_DLS_DEPTH_LIMIT,
+                                    key="dls_depth_limit"))
+                       if planner == "Depth-Limited Search" else
+                       int(st.session_state["dls_depth_limit"]))
     rival_type = first[1].selectbox("Rival type", ["chaser", "blocker", "interceptor"],
                                     key="mission_rival_type")
     rival_depth = int(first[2].slider("Rival search depth", min_value=2,
@@ -543,7 +562,8 @@ def mission_control(ctx):
         min_value=1, max_value=10, key="mission_speed"))
     pending_settings = {"planner": planner, "rival_type": rival_type,
         "rival_depth": rival_depth, "fog": fog_on, "one_way": one_way_on,
-        "deadlines": deadline_on, "fog_radius": fog_radius, "slip": slip}
+        "deadlines": deadline_on, "fog_radius": fog_radius, "slip": slip,
+        "dls_depth_limit": dls_depth_limit}
     pending_edges = (make_edges(mission_grid, mission_id, mission_start, mission_stops)
                      if one_way_on and mission_stops else None)
     issues = validate_mission(mission_grid, mission_start, mission_stops, pending_edges)
@@ -655,7 +675,10 @@ def mission_control(ctx):
         else:
             st.error("Failed: " + state["failure_reason"])
 
-        st.caption(f"Tick {state['tick']} | Cost {state['cost']:.2f} | Slips {state['slips']} | Replans {state['replans']} | Algorithm {active_settings['planner']} | {stamp()} | instance_id: {mission_id}")
+        algorithm = active_settings["planner"]
+        if algorithm == "Depth-Limited Search":
+            algorithm += f" (limit {active_settings['dls_depth_limit']})"
+        st.caption(f"Tick {state['tick']} | Cost {state['cost']:.2f} | Slips {state['slips']} | Replans {state['replans']} | Algorithm {algorithm} | {stamp()} | instance_id: {mission_id}")
         metrics = st.columns(3)
         metrics[0].metric("Agent", f"({state['agent'][0]}, {state['agent'][1]})")
         metrics[1].metric("Rival", f"({state['rival'][0]}, {state['rival'][1]})")
