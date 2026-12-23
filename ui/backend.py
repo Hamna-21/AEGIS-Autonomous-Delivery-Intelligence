@@ -16,8 +16,13 @@ from world.transitions import directed_edges_from_instance, legal_neighbors
 
 from .config import ROOT
 
+DEFAULT_DLS_DEPTH_LIMIT = 80
+DLS_TIMEOUT_SECONDS = 0.5
+
 PLANNERS = {"BFS": bfs, "Uniform Cost Search": uniform_cost_search,
-            "Depth-Limited Search": lambda p: depth_limited_search(p, 80),
+            "Depth-Limited Search": lambda p, limit=DEFAULT_DLS_DEPTH_LIMIT,
+            timeout_seconds=DLS_TIMEOUT_SECONDS: depth_limited_search(
+                p, limit, timeout_seconds),
             "Iterative Deepening Search": lambda p: iterative_deepening_search(p, 80),
             "Greedy Best-First": greedy_best_first_search, "A*": a_star}
 
@@ -166,8 +171,27 @@ def make_problem(grid, start, stops, flood_enabled=False, flooded=(), one_way=Fa
                            deadlines=deadline_values, elapsed_cost=elapsed_cost)
 
 
-def run_search(problem, label):
-    return PLANNERS[label](problem)
+def run_search(problem, label, depth_limit=None, planners=None):
+    planners = PLANNERS if planners is None else planners
+    if label == "Depth-Limited Search":
+        limit = DEFAULT_DLS_DEPTH_LIMIT if depth_limit is None else int(depth_limit)
+        return planners[label](problem, limit, DLS_TIMEOUT_SECONDS)
+    return planners[label](problem)
+
+
+def search_failure_message(result, depth_limit=None, replanned=False):
+    prefix = "Replanning" if replanned else "Planning"
+    if result.algorithm == "Depth-Limited Search":
+        termination = getattr(result, "termination", "exhausted")
+        if termination == "timeout":
+            return (f"{prefix} with Depth-Limited Search timed out after "
+                    f"{DLS_TIMEOUT_SECONDS:g} s at depth limit {depth_limit}. "
+                    "Try a smaller limit or choose another planner.")
+        if termination == "cutoff":
+            return (f"{prefix} with Depth-Limited Search reached depth limit "
+                    f"{depth_limit} before finding a route. Increase the limit and try again.")
+    return ("Replanning found no route after new information or a slip."
+            if replanned else "No route was found to the remaining delivery stops.")
 
 
 def plan(grid, start, stops, name, flood=False, flooded=(), one_way=False,

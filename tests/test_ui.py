@@ -15,7 +15,7 @@ from part_c.game import ReducedDeliveryGame, rival_alpha_beta
 from common import MEMBERS, stamp
 from config import CMS_IDS, INSTANCE, INSTANCE_ID
 from oel_instance import make_instance
-from ui.config import PAGES
+from ui.config import AppContext, PAGES
 
 
 class TestSessionState(dict):
@@ -30,6 +30,64 @@ class TestSessionState(dict):
 
 
 class UITests(unittest.TestCase):
+    def test_mission_control_offers_dls_and_keeps_selected_depth(self):
+        grid = np.zeros((5, 5), dtype=int)
+        mission_data = dict(INSTANCE, twists=[], adversary_search_depth=2,
+                            slip_probability=0.0, fog_radius_assumption=1)
+        fake_mission = (grid, (0, 0), [(0, 2)], "ui-dls-test", mission_data)
+        with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"), \
+                patch("ui.pages.draw"), patch("ui.pages.official_mission",
+                       return_value=fake_mission):
+            fake_st.session_state = TestSessionState()
+            fake_st.radio.return_value = "Official Instance"
+            fake_st.fragment.side_effect = lambda **kwargs: lambda function: function
+            planner_options = []
+
+            def selectbox(label, options, **kwargs):
+                if label == "Planner":
+                    planner_options.extend(options)
+                    return "Depth-Limited Search"
+                return "chaser"
+
+            def columns(count):
+                values = [MagicMock() for _ in range(count)]
+                for column in values:
+                    column.button.return_value = False
+                    column.selectbox.side_effect = selectbox
+                    column.checkbox.return_value = False
+                    column.slider.side_effect = lambda label, *args, **kwargs: {
+                        "DLS depth limit": 3,
+                        "Rival search depth": 2,
+                        "Fog radius": 1,
+                        "Slip probability": 0.0,
+                        "Simulation speed (ticks per second)": 3,
+                    }[label]
+                return values
+
+            fake_st.columns.side_effect = columns
+            mission_control(build_context())
+            self.assertEqual(fake_st.session_state["mission_state"]["config"]
+                             ["dls_depth_limit"], 3)
+            self.assertEqual(len(planner_options), 6)
+            self.assertIn("Depth-Limited Search", planner_options)
+
+    def test_route_planning_reports_dls_depth_cutoff(self):
+        ctx = AppContext(np.zeros((5, 5), dtype=int), (0, 0), (4, 4),
+                         [(0, 2)], "route-dls-test")
+        with patch("ui.pages.st") as fake_st, patch("ui.pages.hero"):
+            fake_st.session_state = TestSessionState(
+                route_planner="Depth-Limited Search", dls_depth_limit=1,
+                mission_oneway=False, mission_fog=False,
+                mission_deadlines=False)
+            fake_st.selectbox.return_value = "Depth-Limited Search"
+            fake_st.slider.return_value = 1
+            fake_st.button.return_value = True
+            route_planning(ctx)
+            result = fake_st.session_state["route_planning_result"]
+            self.assertFalse(result["found"])
+            self.assertEqual(result["termination"], "cutoff")
+            self.assertIn("depth limit 1", fake_st.warning.call_args.args[0])
+
     def test_navigation_has_one_location_for_each_oel_area_and_analytics(self):
         self.assertEqual(PAGES, ["A · World Model", "B · Route Planning",
                                  "C · Rival Intelligence", "D · LLM Dispatcher",

@@ -25,6 +25,24 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(result.states[-1].delivered, frozenset({0, 1}))
             self.assertEqual(result.path[0], (0, 0))
 
+    def test_dls_reports_cutoff_exhaustion_and_timeout(self):
+        short = DeliveryProblem(self.grid, (0, 0), [(0, 2)], self.costs)
+        cutoff = depth_limited_search(short, 1)
+        self.assertFalse(cutoff.found)
+        self.assertEqual(cutoff.termination, "cutoff")
+        self.assertEqual(cutoff.path, [])
+        self.assertEqual(depth_limited_search(short, 2).termination, "found")
+
+        blocked = np.array([[0, -1, 0]])
+        impossible = DeliveryProblem(blocked, (0, 0), [(0, 2)], self.costs)
+        exhausted = depth_limited_search(impossible, 5)
+        self.assertFalse(exhausted.found)
+        self.assertEqual(exhausted.termination, "exhausted")
+
+        timed_out = depth_limited_search(short, 10, timeout_seconds=1e-9)
+        self.assertFalse(timed_out.found)
+        self.assertEqual(timed_out.termination, "timeout")
+
     def test_obstacle_and_directed_edge_are_respected(self):
         grid = self.grid.copy(); grid[0, 1] = -1
         edges = {((0, 0), (1, 0)), ((1, 0), (1, 1)), ((1, 1), (1, 2))}

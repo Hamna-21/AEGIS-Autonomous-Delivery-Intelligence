@@ -5,7 +5,7 @@ import time
 
 from common import MEMBERS
 from part_b.search import DEFAULT_LATE_PENALTY, a_star
-from ui.backend import PLANNERS, make_problem
+from ui.backend import PLANNERS, make_problem, run_search, search_failure_message
 from world.grid import TERRAIN_NAMES
 from world.fog import visible_mask
 from world.transitions import legal_neighbors
@@ -101,6 +101,7 @@ def _record_search(state, result, origin, replanned=False):
         "runtime": result.runtime_seconds,
         "origin": tuple(origin),
         "replanned": replanned,
+        "termination": getattr(result, "termination", "exhausted"),
     }
 
 
@@ -148,10 +149,11 @@ def advance_mission_tick(state, grid, terrain_cost, allowed_edges, game_builder)
         deadlines=([state["deadlines"][i] for i in remaining_indices]
                    if settings["deadlines"] else ()),
         elapsed_cost=state["travel_time"])
-    result = PLANNERS[settings["planner"]](problem)
+    depth_limit = settings.get("dls_depth_limit")
+    result = run_search(problem, settings["planner"], depth_limit, PLANNERS)
     _record_search(state, result, state["agent"])
     if not result.found:
-        _fail(state, "No legal route exists to the remaining delivery stops.")
+        _fail(state, search_failure_message(result, depth_limit))
         return
     if len(result.path) < 2:
         _fail(state, "Stuck: the planner returned no legal next move.")
@@ -226,12 +228,14 @@ def advance_mission_tick(state, grid, terrain_cost, allowed_edges, game_builder)
                 deadlines=([state["deadlines"][i] for i in new_indices]
                            if settings["deadlines"] else ()),
                 elapsed_cost=state["travel_time"])
-            replanned = PLANNERS[settings["planner"]](replan_problem)
+            replanned = run_search(replan_problem, settings["planner"],
+                                   depth_limit, PLANNERS)
             _record_search(state, replanned, state["agent"], replanned=True)
             state["planned_path"] = list(replanned.path) if replanned.found else [state["agent"]]
             state["last_plan_path"] = list(state["planned_path"])
             if not replanned.found:
-                _fail(state, "Replanning found no legal route after new information or a slip.")
+                _fail(state, search_failure_message(replanned, depth_limit,
+                                                   replanned=True))
                 return
         else:
             state["planned_path"] = [state["agent"]]
