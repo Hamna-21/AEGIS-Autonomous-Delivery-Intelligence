@@ -11,6 +11,20 @@ class PartCTests(unittest.TestCase):
         cells = {(r, c) for r in range(4) for c in range(4)}
         self.game = ReducedDeliveryGame(cells, (3, 0), (0, 3), [(0, 0)], horizon=8)
 
+    def test_more_rival_mobility_lowers_agent_score(self):
+        cells = {(r, c) for r in range(4) for c in range(4)}
+        weights = {key: 0.0 for key in DEFAULT_WEIGHTS}
+        weights["rival_mobility"] = -1.5
+        scores = []
+        for rival in ((0, 3), (1, 2)):
+            game = ReducedDeliveryGame(cells, (3, 0), rival, [(0, 0)], weights=weights)
+            features = game.evaluation_features(game.start_state)
+            self.assertGreater(features["rival_mobility"], 0)
+            score = game.evaluation(game.start_state)
+            self.assertEqual(score, sum(weights[k] * v for k, v in features.items()))
+            scores.append(score)
+        self.assertLess(scores[1], scores[0])
+
     def test_alpha_beta_matches_minimax_value(self):
         for depth in range(2, 6):
             mm = minimax(self.game, depth=depth)

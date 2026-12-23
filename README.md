@@ -46,7 +46,7 @@ world movement rules as the research code.
 
 ## Streamlit layout
 
-The Living City opens with a horizontal index of five research chapters.
+Night Dispatch opens with a horizontal index of five research chapters.
 The World surveys the seeded city. The Search exposes the six planners and
 lets you inspect a solution state's accumulated cost and heuristic. The Rival
 shows the reduced game and its search trees. The Dispatcher pairs the live
@@ -78,9 +78,4 @@ Analytics uses one research-area selector rather than nested tabs, and its
 generated figure selector displays one figure at a time. The group stamp is
 shown in the application shell and in research outputs.
 
-See the Part-specific READMEs for assumptions, limitations, experiment design,
-and explanations suitable for a project demonstration.
-
-See [OEL_AUDIT.md](OEL_AUDIT.md) for the requirement-by-requirement review,
-historical experimental evidence, corrective maintenance and outstanding
-submission checks. The audit distinguishes saved results from current runtime verification.
+See the Part-specific READMEs (`part_a/README.md` through `part_e/README.md`) for assumptions, limitations, experiment design, and explanations suitable for a project demonstration.

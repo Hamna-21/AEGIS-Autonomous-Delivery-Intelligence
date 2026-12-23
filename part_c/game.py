@@ -160,7 +160,7 @@ class ReducedDeliveryGame:
             "target_distance": self._distance_to_target(state.agent, target),
             "rival_separation": separation,
             "agent_mobility": len(self.legal_moves(state.agent)),
-            "rival_mobility": -len(self.legal_moves(state.rival)),
+            "rival_mobility": len(self.legal_moves(state.rival)),
         }
         return sum(self.weights[key] * value for key, value in features.items())
 
@@ -181,7 +181,7 @@ class ReducedDeliveryGame:
             "target_distance": self._distance_to_target(state.agent, target),
             "rival_separation": separation,
             "agent_mobility": len(self.legal_moves(state.agent)),
-            "rival_mobility": -len(self.legal_moves(state.rival)),
+            "rival_mobility": len(self.legal_moves(state.rival)),
         }
 
     def movement_cost(self, cell):

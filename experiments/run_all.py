@@ -611,17 +611,6 @@ def make_figures(search_rows, rival_rows, game_rows, ablation_rows, llm_rows):
     else:
         (OUT / "graph8_dispatch_success_ci.svg").write_text(
             f'<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="620"><rect width="100%" height="100%" fill="#07111f"/><text x="540" y="250" text-anchor="middle" fill="#e8f2f8" font-family="Arial" font-size="24">Live Gemini evaluation unavailable</text><text x="540" y="290" text-anchor="middle" fill="#8aa2b9" font-family="Arial" font-size="16">No model-backed observations were recorded. No synthetic metrics are shown.</text><text x="1060" y="580" text-anchor="end" fill="#8aa2b9" font-family="Arial" font-size="10">{GROUP_STAMP}</text><text x="1060" y="600" text-anchor="end" fill="#8aa2b9" font-family="Arial" font-size="10">instance_id: {INSTANCE_ID}</text></svg>', encoding="utf-8")
-    # Retain existing named figures for readers of earlier result folders.
-    svg_bar(OUT / "search_runtime_ms.svg", "Part B mean runtime by algorithm",
-            list(runtime), [sum(v)/len(v) if v else 0 for v in runtime.values()], "milliseconds")
-    rival_groups = {}
-    for row in rival_rows:
-        rival_groups.setdefault(row["configuration"], {}).setdefault(row["algorithm"], 0)
-        rival_groups[row["configuration"]][row["algorithm"]] += int(row["nodes"])
-    svg_grouped(OUT / "rival_nodes.svg", "Part C node counts by execution configuration",
-                rival_groups, ["Minimax", "Alpha-Beta"], "total nodes")
-    svg_bar(OUT / "heuristic_ablation.svg", "A* heuristic ablation", list(ablation),
-            [sum(v)/len(v) for v in ablation.values()], "mean expanded nodes")
 
 
 def main(rival_weights=None):

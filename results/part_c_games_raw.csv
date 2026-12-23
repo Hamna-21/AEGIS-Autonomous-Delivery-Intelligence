@@ -14,7 +14,7 @@ C-game,deterministic,11,110228657781068,6,Alpha-Beta,chaser,draw,0,0,0.0,Hamna M
 C-game,deterministic,12,110228657781069,6,Alpha-Beta,chaser,win,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,deterministic,13,110228657781070,6,Alpha-Beta,chaser,draw,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,deterministic,14,110228657781071,6,Alpha-Beta,chaser,draw,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
-C-game,deterministic,15,110228657781072,6,Alpha-Beta,chaser,win,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
+C-game,deterministic,15,110228657781072,6,Alpha-Beta,chaser,draw,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,deterministic,16,110228657781073,6,Alpha-Beta,chaser,draw,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,deterministic,17,110228657781074,6,Alpha-Beta,chaser,draw,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,deterministic,18,110228657781075,6,Alpha-Beta,chaser,win,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
@@ -44,7 +44,7 @@ C-game,stochastic_slip,11,110228657781068,6,Alpha-Beta,chaser,draw,1,1,-4.0,Hamn
 C-game,stochastic_slip,12,110228657781069,6,Alpha-Beta,chaser,win,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,stochastic_slip,13,110228657781070,6,Alpha-Beta,chaser,draw,1,1,-2.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,stochastic_slip,14,110228657781071,6,Alpha-Beta,chaser,draw,1,1,-2.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
-C-game,stochastic_slip,15,110228657781072,6,Alpha-Beta,chaser,win,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
+C-game,stochastic_slip,15,110228657781072,6,Alpha-Beta,chaser,draw,0,0,0.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,stochastic_slip,16,110228657781073,6,Alpha-Beta,chaser,draw,1,1,-4.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,stochastic_slip,17,110228657781074,6,Alpha-Beta,chaser,draw,2,2,5.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
 C-game,stochastic_slip,18,110228657781075,6,Alpha-Beta,chaser,win,1,1,4.0,Hamna Mushtaq (486820) | Khansa Farooq (471827) | Sara Amin (462417) | Faiza Malik (475313),486820 | 471827 | 462417 | 475313,64409bfc
